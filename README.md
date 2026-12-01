@@ -113,7 +113,8 @@ there the text stays on the clipboard and the bubble says to press Ctrl+V.
 The privacy claim is specific, and you can check it against the source:
 
 - **Transcription is on-device.** Loqui uses Apple's local speech frameworks. No
-  audio and no text is ever uploaded — there is no server to upload it to.
+  audio is ever uploaded, and no text either, unless you turn on Talk to Aiva
+  (below) and use its key; your dictation never leaves the Mac.
 - **The only network request Loqui makes**, unless you turn on Talk to Aiva, is
   Sparkle's update check against the appcast at
   `https://jameslaws.github.io/loqui/appcast.xml`, which is served by GitHub Pages
