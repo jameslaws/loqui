@@ -256,11 +256,14 @@ final class AivaLink: NSObject, ObservableObject {
     /// `client_id`, so the server never saves the message twice.
     func sendSpoken(_ text: String) async -> Bool {
         let settings = AivaSettings.shared
-        guard settings.enabled, let server = settings.serverURL, let key = AivaDeviceKey.load() else { return false }
         let path = "/api/assistant/messages"
         let body: [String: Any] = ["text": text, "channel": "f1", "client_id": UUID().uuidString.lowercased()]
         for attempt in 0..<3 {
             if attempt > 0 { try? await Task.sleep(for: .seconds(Double(attempt))) }
+            // Checked before every try: turning the link off or unlinking
+            // while a retry waits means nothing more is sent.
+            guard settings.enabled, settings.isLinked, let server = settings.serverURL,
+                  let key = AivaDeviceKey.load(), key.keyId == settings.linkedKeyId else { return false }
             guard let token = try? key.token(method: "POST", path: path),
                   let data = try? JSONSerialization.data(withJSONObject: body) else { return false }
             var request = URLRequest(url: server.appendingPathComponent(path))

@@ -170,10 +170,19 @@ enum AivaOpener {
         else if path.hasPrefix("~/") { expanded = home.appendingPathComponent(String(path.dropFirst(2))).path }
         else if path.hasPrefix("/") { expanded = path }
         else { return .failure(.init("the path must start with / or ~")) }
-        let file = URL(fileURLWithPath: expanded).standardizedFileURL
+        let named = URL(fileURLWithPath: expanded).standardizedFileURL
+        guard fileManager.fileExists(atPath: named.path) else {
+            return .failure(.init("there's no file at \(path)"))
+        }
+        // Judge, and open, what the name really points at: a symlink or a
+        // Finder alias called report.pdf can lead to an app.
+        guard let file = resolved(named) else { return .failure(.init("couldn't follow \(path)")) }
         var isFolder: ObjCBool = false
         guard fileManager.fileExists(atPath: file.path, isDirectory: &isFolder) else {
             return .failure(.init("there's no file at \(path)"))
+        }
+        if (try? file.resourceValues(forKeys: [.isApplicationKey]))?.isApplication == true {
+            return .failure(.init("Loqui doesn't open apps or scripts"))
         }
         let ext = file.pathExtension.lowercased()
         let type = UTType(filenameExtension: ext)
@@ -182,6 +191,20 @@ enum AivaOpener {
             || (!isFolder.boolValue && ext.isEmpty && fileManager.isExecutableFile(atPath: file.path))
         if runsCode { return .failure(.init("Loqui doesn't open apps or scripts")) }
         return .success(.file(file))
+    }
+
+    /// Follow Finder aliases and symlinks (in the file and the folders above
+    /// it) to the real thing. A chain longer than 8 is refused.
+    private static func resolved(_ url: URL) -> URL? {
+        var current = url.resolvingSymlinksInPath()
+        for _ in 0..<8 {
+            let isAlias = (try? current.resourceValues(forKeys: [.isAliasFileKey]))?.isAliasFile == true
+            guard isAlias else { return current }
+            guard let next = try? URL(resolvingAliasFileAt: current, options: [.withoutUI, .withoutMounting])
+            else { return nil }
+            current = next.resolvingSymlinksInPath()
+        }
+        return nil
     }
 
     /// Open it. Returns nil when it opened, or why it didn't.

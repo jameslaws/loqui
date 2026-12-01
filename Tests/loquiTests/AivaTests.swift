@@ -45,6 +45,15 @@ struct AivaKeyTests {
         #expect(!HotShortcut.aivaDefault.sameKey(as: dictation))
     }
 
+    @Test("KEY-01: letting go of the Aiva key always sends, even after a quick tap")
+    func aivaIsHoldToTalk() {
+        #expect(VoiceKeyGestureMachine.releaseStops(.aiva, heldPastThreshold: false))
+        #expect(VoiceKeyGestureMachine.releaseStops(.aiva, heldPastThreshold: true))
+        // Dictation keeps its tap-to-toggle.
+        #expect(!VoiceKeyGestureMachine.releaseStops(.paste, heldPastThreshold: false))
+        #expect(VoiceKeyGestureMachine.releaseStops(.paste, heldPastThreshold: true))
+    }
+
     @Test("A held modifier means it isn't the Aiva key")
     func exactModifiers() {
         #expect(VoiceRoute.forKeyDown(keyCode: f1, flags: [fn, .maskShift], dictation: dictation,
@@ -232,5 +241,25 @@ struct AivaOpenerTests {
         #expect(refused(path: "~/Downloads/Thing.app"))
         #expect(refused(path: "~/Downloads/run.command"))
         #expect(refused(path: "~/Downloads/Tool"))
+    }
+
+    @Test("A file whose name hides an app (a symlink or an alias) isn't opened")
+    func disguised() throws {
+        let downloads = home.appendingPathComponent("Downloads")
+        let link = downloads.appendingPathComponent("report.pdf")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: downloads.appendingPathComponent("Thing.app"))
+        #expect(refused(path: "~/Downloads/report.pdf"))
+
+        let alias = downloads.appendingPathComponent("notes.pdf")
+        let bookmark = try downloads.appendingPathComponent("run.command")
+            .bookmarkData(options: .suitableForBookmarkFile, includingResourceValuesForKeys: nil, relativeTo: nil)
+        try URL.writeBookmarkData(bookmark, to: alias)
+        #expect(refused(path: "~/Downloads/notes.pdf"))
+
+        // A symlink to a real document still opens, as the document.
+        let doc = downloads.appendingPathComponent("latest.pdf")
+        try FileManager.default.createSymbolicLink(at: doc, withDestinationURL: downloads.appendingPathComponent("Angela.pdf"))
+        #expect(AivaOpener.target(url: nil, path: "~/Downloads/latest.pdf", home: home)
+                == .success(.file(downloads.appendingPathComponent("Angela.pdf").resolvingSymlinksInPath())))
     }
 }

@@ -198,6 +198,15 @@ final class VoiceKeyGestureMachine {
     private let holdThreshold: Double = 0.35
     /// The key that started the gesture in flight; only its key-up ends it.
     private var heldKey: Int64?
+    private var heldRoute: VoiceRoute = .paste
+
+    /// Does letting go end the recording? Dictation has two gestures (a tap
+    /// leaves it running until the next press; a hold stops on release). The
+    /// Aiva key is hold-to-talk only: letting go always ends it, so a quick
+    /// tap never leaves a capture running for the next key to send.
+    nonisolated static func releaseStops(_ route: VoiceRoute, heldPastThreshold: Bool) -> Bool {
+        heldPastThreshold || route == .aiva
+    }
 
     func expectsKeyUp(_ keyCode: Int64) -> Bool {
         switch state {
@@ -211,6 +220,7 @@ final class VoiceKeyGestureMachine {
         switch state {
         case .idle:
             heldKey = keyCode
+            heldRoute = route
             // A live capture turns the next press of either key into an
             // instant stop; the recording keeps the job it started with.
             if center.recordingActive {
@@ -238,9 +248,13 @@ final class VoiceKeyGestureMachine {
         holdTimer?.cancel()
         switch state {
         case .down:
-            // Released before the threshold → a TAP. Toggle mode: leave it
-            // recording; the next press stops it.
+            // Released before the threshold → a TAP. Dictation's toggle mode
+            // leaves it recording for the next press to stop; the Aiva key
+            // stops now.
             state = .idle
+            if Self.releaseStops(heldRoute, heldPastThreshold: false) {
+                center.stopRecording(reason: "Aiva key released")
+            }
         case .hold:
             // Held past the threshold → push-to-talk. Release stops + pastes.
             state = .idle
@@ -285,6 +299,8 @@ final class VoiceKeyCenter {
     private var recordingStartedAt: Date?         // for the logged dictation duration
     private var warnedAboutAudio = false
     private var route: VoiceRoute = .paste        // what the recording in flight is for
+    private var starting = false                  // begin() hasn't returned yet
+    private var stopWhenStarted: String?          // a stop that came while starting
 
     /// The old watchdog capped a *session* at 5 minutes, which cut real
     /// dictations off mid-sentence. What it was actually guarding against is a
@@ -353,13 +369,20 @@ final class VoiceKeyCenter {
         warnedAboutAudio = false
         watchdog?.cancel()
         watchdog = startWatchdog()
+        starting = true
         Task { @MainActor in
-            if !(await transcriber.begin()) {
+            let began = await transcriber.begin()
+            starting = false
+            if !began {
+                stopWhenStarted = nil
                 recordingActive = false
                 TranscriberState.shared.recording = false
                 levelSink = nil
                 watchdog?.cancel(); watchdog = nil
                 hud.notice("loqui needs microphone access to hear you")
+            } else if let reason = stopWhenStarted {
+                stopWhenStarted = nil
+                stopRecording(reason: reason)
             }
         }
     }
@@ -369,6 +392,9 @@ final class VoiceKeyCenter {
     /// non-activating panel, so the frontmost app keeps focus and gets the ⌘V.
     func stopRecording(reason: String = "key press") {
         guard recordingActive else { return }
+        // A quick tap can let go before the mic has finished starting; stopping
+        // then would leave it starting up after the stop. Stop once it's up.
+        if starting { stopWhenStarted = reason; return }
         recordingActive = false
         // Measure here, not after the drain — the transcription tail isn't
         // speaking time and would drag the words-per-minute figure down.
