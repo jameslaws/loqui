@@ -37,7 +37,9 @@
 ## Not planned
 
 - **Cloud transcription, accounts, or a server.** On-device is the product, not a
-  configuration choice.
+  configuration choice. The optional, off-by-default Talk to Aiva link on the Mac
+  talks only to an assistant server you run yourself; transcription stays on the
+  Mac and Loqui still has no server or accounts of its own.
 - **Telemetry or analytics of any kind**, including anonymous usage stats.
 
 A separate paid companion app may exist at some point. If it does, it will be

@@ -15,6 +15,10 @@ import SwiftUI
 /// a quick tap leaves it running (toggle, stop on next press); a hold stops it
 /// on release.
 ///
+/// A second shortcut (F1 by default, only while the Aiva link is on) records the
+/// same way but sends the words to Aiva instead of pasting them: see
+/// `VoiceRoute`.
+///
 /// Pieces: `VoiceKeyService` owns the CGEvent tap (needs Accessibility);
 /// `VoiceKeyGestureMachine` turns raw key edges into start/stop;
 /// `VoiceKeyCenter` runs transcribe-anywhere itself, with a floating
@@ -121,26 +125,30 @@ final class VoiceKeyService {
         let keycode = event.getIntegerValueField(.keyboardEventKeycode)
         let flags = event.flags
         return MainActor.assumeIsolated {
-            // The trigger is user-configurable (Settings → Shortcut). Match its
-            // keycode; for key-down require an EXACT modifier match so e.g. ⌘⇧R
-            // passes through when the shortcut is ⌘R. fn is ignored, so bare
-            // function keys (which arrive carrying the fn flag) still match.
-            let sc = ShortcutStore.shared.shortcut
-            guard keycode == sc.keyCode else { return Unmanaged.passUnretained(event) }
+            // Both triggers are user-configurable (Settings). For key-down
+            // require an EXACT modifier match so e.g. ⌘⇧R passes through when
+            // the shortcut is ⌘R. fn is ignored, so bare function keys (which
+            // arrive carrying the fn flag) still match.
             let machine = VoiceKeyCenter.shared.machine
             switch type {
             case .keyDown:
-                guard sc.modifiersMatch(flags) else { return Unmanaged.passUnretained(event) }
+                guard let route = VoiceRoute.forKeyDown(
+                    keyCode: keycode, flags: flags,
+                    dictation: ShortcutStore.shared.shortcut,
+                    aiva: ShortcutStore.aiva.shortcut,
+                    aivaOn: AivaSettings.shared.enabled
+                ) else { return Unmanaged.passUnretained(event) }
                 // Holding the key autorepeats — swallow repeats; the machine
                 // only cares about the edge transitions.
                 if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return nil }
-                machine.keyDown()
+                machine.keyDown(route, keyCode: keycode)
                 return nil
             case .keyUp:
                 // Match the up by keycode, not flags — a modifier may already be
-                // released by the time the key comes up. Only claim an up while a
-                // gesture is in flight, so passed-through downs keep their ups.
-                guard machine.expectsKeyUp else {
+                // released by the time the key comes up. Only claim the up of the
+                // key that started the gesture, so passed-through downs keep
+                // their ups.
+                guard machine.expectsKeyUp(keycode) else {
                     return Unmanaged.passUnretained(event)
                 }
                 machine.keyUp()
@@ -149,6 +157,25 @@ final class VoiceKeyService {
                 return Unmanaged.passUnretained(event)
             }
         }
+    }
+}
+
+// MARK: - Which job a key starts
+
+/// What a recording is for: `paste` is normal dictation (the text lands at the
+/// cursor), `aiva` sends the words to Aiva and pastes nothing.
+enum VoiceRoute: Equatable {
+    case paste, aiva
+
+    /// Which job this key-down starts, or nil to let the key through. The Aiva
+    /// key only counts while the Aiva link is on, so with it off F1 keeps its
+    /// normal job. Dictation wins a tie (Settings refuses one anyway).
+    static func forKeyDown(keyCode: Int64, flags: CGEventFlags,
+                           dictation: HotShortcut, aiva: HotShortcut,
+                           aivaOn: Bool) -> VoiceRoute? {
+        if dictation.matches(keyCode: keyCode, flags: flags) { return .paste }
+        if aivaOn, aiva.matches(keyCode: keyCode, flags: flags) { return .aiva }
+        return nil
     }
 }
 
@@ -169,19 +196,33 @@ final class VoiceKeyGestureMachine {
     private var state: S = .idle
     private var holdTimer: Task<Void, Never>?
     private let holdThreshold: Double = 0.35
+    /// The key that started the gesture in flight; only its key-up ends it.
+    private var heldKey: Int64?
+    private var heldRoute: VoiceRoute = .paste
 
-    var expectsKeyUp: Bool {
+    /// Does letting go end the recording? Dictation has two gestures (a tap
+    /// leaves it running until the next press; a hold stops on release). The
+    /// Aiva key is hold-to-talk only: letting go always ends it, so a quick
+    /// tap never leaves a capture running for the next key to send.
+    nonisolated static func releaseStops(_ route: VoiceRoute, heldPastThreshold: Bool) -> Bool {
+        heldPastThreshold || route == .aiva
+    }
+
+    func expectsKeyUp(_ keyCode: Int64) -> Bool {
         switch state {
-        case .down, .hold, .swallowUp: return true
+        case .down, .hold, .swallowUp: return keyCode == heldKey
         case .idle: return false
         }
     }
 
-    func keyDown() {
+    func keyDown(_ route: VoiceRoute, keyCode: Int64) {
         let center = VoiceKeyCenter.shared
         switch state {
         case .idle:
-            // A live capture turns the next press into an instant stop.
+            heldKey = keyCode
+            heldRoute = route
+            // A live capture turns the next press of either key into an
+            // instant stop; the recording keeps the job it started with.
             if center.recordingActive {
                 center.stopRecording(reason: "toggle press")
                 state = .swallowUp
@@ -189,7 +230,7 @@ final class VoiceKeyGestureMachine {
             }
             // Start transcribing immediately. The hold timer only promotes the
             // gesture to push-to-talk if the key is still down at the threshold.
-            center.startRecording()
+            center.startRecording(route)
             state = .down
             holdTimer?.cancel()
             holdTimer = Task { @MainActor [weak self] in
@@ -207,9 +248,13 @@ final class VoiceKeyGestureMachine {
         holdTimer?.cancel()
         switch state {
         case .down:
-            // Released before the threshold → a TAP. Toggle mode: leave it
-            // recording; the next press stops it.
+            // Released before the threshold → a TAP. Dictation's toggle mode
+            // leaves it recording for the next press to stop; the Aiva key
+            // stops now.
             state = .idle
+            if Self.releaseStops(heldRoute, heldPastThreshold: false) {
+                center.stopRecording(reason: "Aiva key released")
+            }
         case .hold:
             // Held past the threshold → push-to-talk. Release stops + pastes.
             state = .idle
@@ -226,6 +271,7 @@ final class VoiceKeyGestureMachine {
     func reset() {
         holdTimer?.cancel()
         holdTimer = nil
+        heldKey = nil
         state = .idle
     }
 }
@@ -252,6 +298,9 @@ final class VoiceKeyCenter {
     private var levelSink: AnyCancellable?
     private var recordingStartedAt: Date?         // for the logged dictation duration
     private var warnedAboutAudio = false
+    private var route: VoiceRoute = .paste        // what the recording in flight is for
+    private var starting = false                  // begin() hasn't returned yet
+    private var stopWhenStarted: String?          // a stop that came while starting
 
     /// The old watchdog capped a *session* at 5 minutes, which cut real
     /// dictations off mid-sentence. What it was actually guarding against is a
@@ -298,10 +347,17 @@ final class VoiceKeyCenter {
         stopRecording(reason: reason)
     }
 
-    func startRecording() {
+    func startRecording(_ route: VoiceRoute = .paste) {
         // Reject a start while a prior stop is still draining/tearing down —
         // otherwise the in-flight teardown would corrupt this new session.
         guard !recordingActive, !finishing else { return }
+        if route == .aiva, !AivaSettings.shared.isLinked {
+            hud.notice("Link Aiva first: loqui Settings → Aiva")
+            return
+        }
+        // She stops talking when you start: the mic would hear her otherwise.
+        AivaLink.shared.speaker.interrupt()
+        self.route = route
         recordingActive = true
         recordingStartedAt = Date()
         TranscriberState.shared.recording = true
@@ -313,13 +369,20 @@ final class VoiceKeyCenter {
         warnedAboutAudio = false
         watchdog?.cancel()
         watchdog = startWatchdog()
+        starting = true
         Task { @MainActor in
-            if !(await transcriber.begin()) {
+            let began = await transcriber.begin()
+            starting = false
+            if !began {
+                stopWhenStarted = nil
                 recordingActive = false
                 TranscriberState.shared.recording = false
                 levelSink = nil
                 watchdog?.cancel(); watchdog = nil
                 hud.notice("loqui needs microphone access to hear you")
+            } else if let reason = stopWhenStarted {
+                stopWhenStarted = nil
+                stopRecording(reason: reason)
             }
         }
     }
@@ -329,6 +392,9 @@ final class VoiceKeyCenter {
     /// non-activating panel, so the frontmost app keeps focus and gets the ⌘V.
     func stopRecording(reason: String = "key press") {
         guard recordingActive else { return }
+        // A quick tap can let go before the mic has finished starting; stopping
+        // then would leave it starting up after the stop. Stop once it's up.
+        if starting { stopWhenStarted = reason; return }
         recordingActive = false
         // Measure here, not after the drain — the transcription tail isn't
         // speaking time and would drag the words-per-minute figure down.
@@ -354,6 +420,10 @@ final class VoiceKeyCenter {
             let text = TextCleanup.shared.process(raw)
             CleanupAudit.diff(raw: raw, cleaned: text)
             let words = text.split(whereSeparator: { $0.isWhitespace }).count
+            if route == .aiva {
+                await sendToAiva(text, words: words, spoken: spoken, reason: reason)
+                return
+            }
             // Every session now records WHY it ended, alongside its words and
             // duration. Without this a short paste is indistinguishable from a
             // short thought, which is what made truncation so hard to pin down.
@@ -372,6 +442,23 @@ final class VoiceKeyCenter {
             // Give the pasteboard a beat to settle before the ⌘V lands.
             try? await Task.sleep(for: .milliseconds(80))
             Self.synthesizePaste()
+        }
+    }
+
+    /// The Aiva key's after-recording step: the words go to Aiva as a message,
+    /// nothing is pasted, and they stay out of the dictation history and stats.
+    /// If she can't be reached the words land on the clipboard, so nothing said
+    /// is lost.
+    private func sendToAiva(_ text: String, words: Int, spoken: TimeInterval?, reason: String) async {
+        let sent = await AivaLink.shared.sendSpoken(text)
+        voiceKeyLog("Aiva message ended (\(reason)) — \(words) words in \(Int(spoken ?? 0))s, \(sent ? "sent" : "NOT sent")")
+        if sent {
+            hud.finished(label: "Sent to Aiva")
+        } else {
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setString(text, forType: .string)
+            hud.notice("Couldn’t reach Aiva. Your words are on the clipboard.")
         }
     }
 
@@ -427,8 +514,8 @@ private final class VoiceKeyHUD {
     /// already on screen — so just a quick checkmark, no redundant copy. Only
     /// when there was no paste target do we surface the text (it's on the
     /// clipboard) so it isn't lost.
-    func finished() {
-        present(text: "", label: "Pasted", error: false, seconds: 0.9)
+    func finished(label: String = "Pasted") {
+        present(text: "", label: label, error: false, seconds: 0.9)
     }
 
     /// A brief notice (e.g. a permission problem), then fade.

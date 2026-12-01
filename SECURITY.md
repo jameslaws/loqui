@@ -35,6 +35,12 @@ Especially interested in:
   or the ability to get an unsigned or attacker-supplied update installed
 - Local privilege or sandbox-escape issues arising from the app's entitlements
 - Exposure of `history.jsonl` to other users or processes on a shared Mac
+- The optional Aiva link (`Sources/loqui/Aiva*.swift`): any connection made while
+  Talk to Aiva is off; dictation-key text, audio or anything beyond the facts the
+  README lists leaving the Mac; any way for the server, or anyone between it and
+  the Mac, to make Loqui do more than play audio and open web addresses or
+  non-executable files; and the device key file
+  (`~/Library/Application Support/Loqui/aiva-device-key.json`)
 
 On Windows, also:
 

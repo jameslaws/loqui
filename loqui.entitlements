@@ -7,5 +7,10 @@
          Accessibility, which is a TCC grant and needs no entitlement. -->
     <key>com.apple.security.device.audio-input</key>
     <true/>
+    <!-- Talk to Aiva only (off by default): ask running browsers for their tab
+         addresses to see whether a zencastr.com tab is open. macOS asks the
+         user first, once per browser. -->
+    <key>com.apple.security.automation.apple-events</key>
+    <true/>
 </dict>
 </plist>
