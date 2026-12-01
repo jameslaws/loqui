@@ -36,6 +36,15 @@
     <string>Loqui listens to your microphone to transcribe your speech to text.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>Loqui transcribes your speech on-device so you can dictate text anywhere.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Only with Talk to Aiva on: Loqui checks whether a zencastr.com tab is open, so your assistant stays quiet while you record. No addresses are kept or sent.</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <!-- Talk to Aiva reaches a server you run on your own network by its
+             local name or address, which may be plain http. -->
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
     <key>SUFeedURL</key>
     <string>https://jameslaws.github.io/loqui/appcast.xml</string>
     <key>SUPublicEDKey</key>

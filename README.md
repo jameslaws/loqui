@@ -105,6 +105,8 @@ there the text stays on the clipboard and the bubble says to press Ctrl+V.
 - Local transcription history with retention you control, plus a menu "Recent" list
 - Dictation stats — words, pace, time saved
 - Auto-update via [Sparkle](https://sparkle-project.org) on a Mac, and Tauri's signed updater on Windows
+- Optional, off by default, Mac only: **Talk to Aiva**, a second key (F1) that sends what you say to
+  an Aiva assistant server you run yourself instead of pasting it (see [Privacy](#privacy))
 
 ## Privacy
 
@@ -112,11 +114,32 @@ The privacy claim is specific, and you can check it against the source:
 
 - **Transcription is on-device.** Loqui uses Apple's local speech frameworks. No
   audio and no text is ever uploaded — there is no server to upload it to.
-- **The only network request Loqui ever makes** is Sparkle's update check against
-  the appcast at `https://jameslaws.github.io/loqui/appcast.xml`, which is served
-  by GitHub Pages from [`docs/`](docs) in this repository — so you can read the
-  exact feed your copy is checking. Nothing else in this codebase opens a
-  connection; grep for `URLSession` and you'll find zero hits.
+- **The only network request Loqui makes**, unless you turn on Talk to Aiva, is
+  Sparkle's update check against the appcast at
+  `https://jameslaws.github.io/loqui/appcast.xml`, which is served by GitHub Pages
+  from [`docs/`](docs) in this repository — so you can read the exact feed your
+  copy is checking. Grep for `URLSession` and the only hits are the `Aiva*.swift`
+  files, which do nothing while that setting is off (the default).
+- **Talk to Aiva (Mac, optional, off by default)** links Loqui to an Aiva
+  assistant server that you run yourself and type the address of; there is no
+  Loqui server and no account. Once you turn it on and link your Mac with a
+  one-time code, Loqui keeps one connection to that server and nowhere else:
+  - it sends **only the words you say with the Aiva key** (F1 by default),
+    transcribed on your Mac like any dictation; the sound never leaves the Mac,
+    and your normal dictation key never sends anything;
+  - it reports **whether you're at the Mac**, so the assistant knows whether to
+    speak out loud or stay quiet: awake, locked, screensaver, seconds since you
+    last typed or moved the mouse, sound muted and volume, whether Zoom is in a
+    meeting, whether a zencastr.com tab is open, and whether another app is using
+    the microphone. No app names, window titles or web addresses are sent. To
+    find a Zencastr tab, Loqui asks running browsers for their tab addresses,
+    which macOS asks your permission for once per browser;
+  - it **plays the assistant's spoken replies** and **opens web addresses and
+    files the server names** (a file opens in its usual app; Loqui refuses to
+    open apps, scripts or installers this way).
+  Your Mac signs in with its own key, made in the Mac's Secure Enclave where
+  there is one, so it can't be copied off the Mac. Turning the setting off closes
+  the connection; Unlink deletes the key.
 - **No analytics, no telemetry, no crash reporting, no account.** Sparkle's
   optional system profiling is off.
 - **Your dictated text is stored locally, in plain text**, at

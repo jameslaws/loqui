@@ -219,17 +219,34 @@ struct DictionarySettings: View {
 
 /// Records a new global trigger. While armed, it captures the next key combo via
 /// a local event monitor and saves it — rejecting bare keys that would hijack
-/// typing. Esc cancels.
+/// typing, and the key the other shortcut already uses. Esc cancels. Used for
+/// both the dictation shortcut and the Aiva shortcut.
 struct ShortcutRecorderView: View {
-    @ObservedObject private var store = ShortcutStore.shared
+    @ObservedObject private var store: ShortcutStore
+    private let title: String
+    private let help: String
+    /// The other shortcut, whose key this one can't take (nil when it's unused).
+    private let other: () -> HotShortcut?
     @State private var recording = false
     @State private var monitor: Any?
     @State private var hint: String?
 
+    init(store: ShortcutStore = .shared,
+         title: String = "Dictation shortcut",
+         help: String = "Tap to start and stop, or press and hold for push-to-talk. Use a key with ⌘ / ⌃ / ⌥, or a function key.",
+         other: @escaping () -> HotShortcut? = {
+             MainActor.assumeIsolated { AivaSettings.shared.enabled ? ShortcutStore.aiva.shortcut : nil }
+         }) {
+        self.store = store
+        self.title = title
+        self.help = help
+        self.other = other
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 12) {
-                Text("Dictation shortcut")
+                Text(title)
                 Spacer()
                 Button {
                     recording ? stop() : start()
@@ -241,7 +258,7 @@ struct ShortcutRecorderView: View {
             if let hint {
                 Text(hint).font(.caption).foregroundStyle(.orange)
             }
-            Text("Tap to start and stop, or press and hold for push-to-talk. Use a key with ⌘ / ⌃ / ⌥, or a function key.")
+            Text(help)
                 .font(.caption).foregroundStyle(.secondary)
         }
         .onDisappear { stop() }
@@ -255,11 +272,15 @@ struct ShortcutRecorderView: View {
             let code = Int64(event.keyCode)
             let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             if code == 53 { stop(); return nil }   // Esc cancels
-            if HotShortcut.isAcceptable(keyCode: code, modifiers: mods) {
-                store.shortcut = HotShortcut(keyCode: code, modifiers: mods.rawValue)
-                stop()
-            } else {
+            let candidate = HotShortcut(keyCode: code, modifiers: mods.rawValue)
+            if !HotShortcut.isAcceptable(keyCode: code, modifiers: mods) {
                 hint = "Add ⌘, ⌃, or ⌥ — or use a function key."
+            } else if let taken = other(), taken.keyCode == code,
+                      taken.modifierFlags.subtracting(.function) == mods.subtracting(.function) {
+                hint = "\(candidate.display) is already your other shortcut."
+            } else {
+                store.shortcut = candidate
+                stop()
             }
             return nil   // swallow keys while recording
         }

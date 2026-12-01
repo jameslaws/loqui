@@ -11,6 +11,17 @@ import SwiftUI
 @main
 enum LoquiMain {
     static func main() {
+        // `loqui --link-aiva <address> <code>`: link this Mac to an Aiva server
+        // from a terminal (an install script, say), turn the link on, and exit.
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--link-aiva") {
+            guard args.count > i + 2 else {
+                print("usage: loqui --link-aiva <server address> <code>")
+                exit(2)
+            }
+            Task { @MainActor in exit(await AivaSetupCommand.run(server: args[i + 1], code: args[i + 2])) }
+            RunLoop.main.run()
+        }
         MainActor.assumeIsolated {
             let app = NSApplication.shared
             let delegate = AppDelegate()
@@ -47,6 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         setUpStatusItem()
         observeRecording()
         TranscriptionHistory.shared.prune()   // apply retention on launch
+        AivaLink.shared.refresh()             // connects only if the Aiva link is on
 
         if UserDefaults.standard.bool(forKey: Self.onboardedKey) {
             // Returning user: start the global voice key (it prompts + polls for
@@ -162,7 +174,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let shortcut = ShortcutStore.shared.shortcut.display
         statusLine.title = TranscriberState.shared.recording
             ? "Recording — press \(shortcut) to stop"
-            : "Press \(shortcut) to transcribe"
+            : AivaSettings.shared.enabled
+                ? "Press \(shortcut) to transcribe, hold \(ShortcutStore.aiva.shortcut.display) for Aiva"
+                : "Press \(shortcut) to transcribe"
         rebuildRecentMenu()
     }
 
@@ -260,6 +274,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             NSHostingController(rootView: GeneralSettings(model: model))))
         tabs.addTabViewItem(settingsTab("Dictionary", "character.book.closed",
             NSHostingController(rootView: DictionarySettings(model: model))))
+        tabs.addTabViewItem(settingsTab("Aiva", "person.wave.2",
+            NSHostingController(rootView: AivaSettingsView())))
 
         let window = NSWindow(contentViewController: tabs)
         window.title = "loqui — Settings"

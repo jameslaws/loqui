@@ -17,6 +17,14 @@ struct HotShortcut: Codable, Equatable {
     /// Default trigger: ⌘R — familiar and works out of the box; fully reconfigurable.
     static let `default` = HotShortcut(keyCode: 15, modifiers: NSEvent.ModifierFlags.command.rawValue)
 
+    /// Default "talk to Aiva" key: bare F1. Used only while the Aiva link is on.
+    static let aivaDefault = HotShortcut(keyCode: 122, modifiers: 0)
+
+    /// Does this key-down start this shortcut? Same key, exact modifiers.
+    func matches(keyCode: Int64, flags: CGEventFlags) -> Bool {
+        keyCode == self.keyCode && modifiersMatch(flags)
+    }
+
     /// Does this incoming event's modifier state EXACTLY match what the shortcut
     /// requires? Exact match means ⌘⇧R passes through when the shortcut is ⌘R.
     /// The fn flag is ignored — bare function keys arrive carrying it.
@@ -79,23 +87,26 @@ struct HotShortcut: Codable, Equatable {
     ]
 }
 
-/// Stores the active shortcut in UserDefaults and publishes changes so the menu
-/// bar label and Settings stay in sync. Accessed only from the main thread (the
-/// event tap reads it inside `MainActor.assumeIsolated`; the recorder writes it
-/// from the main-thread event monitor).
+/// Stores a shortcut in UserDefaults and publishes changes so the menu bar
+/// label and Settings stay in sync. Two of them: the dictation shortcut
+/// (`shared`) and the "talk to Aiva" shortcut (`aiva`). Accessed only from the
+/// main thread (the event tap reads them inside `MainActor.assumeIsolated`; the
+/// recorder writes them from the main-thread event monitor).
 final class ShortcutStore: ObservableObject {
-    static let shared = ShortcutStore()
+    static let shared = ShortcutStore(defaultsKey: "loqui.shortcut", fallback: .default)
+    static let aiva = ShortcutStore(defaultsKey: "loqui.aiva.shortcut", fallback: .aivaDefault)
 
     @Published var shortcut: HotShortcut { didSet { save() } }
 
-    private let defaultsKey = "loqui.shortcut"
+    private let defaultsKey: String
 
-    init() {
+    init(defaultsKey: String, fallback: HotShortcut) {
+        self.defaultsKey = defaultsKey
         if let data = UserDefaults.standard.data(forKey: defaultsKey),
            let decoded = try? JSONDecoder().decode(HotShortcut.self, from: data) {
             shortcut = decoded
         } else {
-            shortcut = .default
+            shortcut = fallback
         }
     }
 
