@@ -20,6 +20,13 @@ struct HotShortcut: Codable, Equatable {
     /// Default "talk to Aiva" key: bare F1. Used only while the Aiva link is on.
     static let aivaDefault = HotShortcut(keyCode: 122, modifiers: 0)
 
+    /// The same key and modifiers, ignoring fn (bare function keys carry it
+    /// on some keyboards and not others).
+    func sameKey(as other: HotShortcut) -> Bool {
+        keyCode == other.keyCode
+            && modifierFlags.subtracting(.function) == other.modifierFlags.subtracting(.function)
+    }
+
     /// Does this key-down start this shortcut? Same key, exact modifiers.
     func matches(keyCode: Int64, flags: CGEventFlags) -> Bool {
         keyCode == self.keyCode && modifiersMatch(flags)

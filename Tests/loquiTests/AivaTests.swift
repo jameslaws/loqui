@@ -1,4 +1,4 @@
-import CoreGraphics
+import AppKit
 import CryptoKit
 import Foundation
 import Testing
@@ -36,6 +36,13 @@ struct AivaKeyTests {
     func offByDefault() {
         #expect(VoiceRoute.forKeyDown(keyCode: f1, flags: fn, dictation: dictation,
                                       aiva: .aivaDefault, aivaOn: false) == nil)
+    }
+
+    @Test("Settings won't give both jobs one key, with or without fn")
+    func sameKey() {
+        let fnF5 = HotShortcut(keyCode: f5, modifiers: NSEvent.ModifierFlags.function.rawValue)
+        #expect(fnF5.sameKey(as: dictation))
+        #expect(!HotShortcut.aivaDefault.sameKey(as: dictation))
     }
 
     @Test("A held modifier means it isn't the Aiva key")

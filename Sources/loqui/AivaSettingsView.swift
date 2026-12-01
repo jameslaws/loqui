@@ -49,7 +49,7 @@ struct AivaSettingsView: View {
                         store: .aiva, title: "Aiva shortcut",
                         help: "Hold, speak, let go: it sends. Nothing is pasted. With Talk to Aiva off, the key keeps its normal job.",
                         other: { ShortcutStore.shared.shortcut })
-                    if aivaKey.shortcut == dictationKey.shortcut {
+                    if aivaKey.shortcut.sameKey(as: dictationKey.shortcut) {
                         Text("This is also your dictation shortcut, so it dictates. Pick another key.")
                             .font(.caption).foregroundStyle(.orange)
                     }

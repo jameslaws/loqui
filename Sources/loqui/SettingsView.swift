@@ -275,8 +275,7 @@ struct ShortcutRecorderView: View {
             let candidate = HotShortcut(keyCode: code, modifiers: mods.rawValue)
             if !HotShortcut.isAcceptable(keyCode: code, modifiers: mods) {
                 hint = "Add ⌘, ⌃, or ⌥ — or use a function key."
-            } else if let taken = other(), taken.keyCode == code,
-                      taken.modifierFlags.subtracting(.function) == mods.subtracting(.function) {
+            } else if let taken = other(), taken.sameKey(as: candidate) {
                 hint = "\(candidate.display) is already your other shortcut."
             } else {
                 store.shortcut = candidate

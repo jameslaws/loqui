@@ -97,6 +97,7 @@ final class AivaLink: NSObject, ObservableObject {
     private var retryDelay: TimeInterval = 2
     private var retryWork: Task<Void, Never>?
     private var lastHeard = Date()
+    private var lastLoggedLoss: String?
     private var watchdog: Timer?
     private var sleepObservers: [NSObjectProtocol] = []
 
@@ -190,7 +191,7 @@ final class AivaLink: NSObject, ObservableObject {
 
     private func handle(_ text: String) {
         lastHeard = Date()
-        if status != .connected { status = .connected; retryDelay = 2 }
+        if status != .connected { status = .connected; retryDelay = 2; lastLoggedLoss = nil }
         switch AivaLinkCommand.parse(text) {
         case .welcome(let every):
             if let every, every > 0 { presence.reportEvery = TimeInterval(every) }
@@ -229,7 +230,8 @@ final class AivaLink: NSObject, ObservableObject {
 
     private func lost(_ gen: Int, reason: String) {
         guard gen == generation else { return }
-        voiceKeyLog("Aiva link lost: \(reason)")
+        if reason != lastLoggedLoss { voiceKeyLog("Aiva link lost: \(reason)") }   // once, not every retry
+        lastLoggedLoss = reason
         disconnect()
         status = .unreachable(reason)
         let delay = retryDelay
