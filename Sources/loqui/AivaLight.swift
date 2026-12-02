@@ -55,6 +55,10 @@ struct AivaLightMachine {
     /// She speaks up on her own: the light fades in, and her first word comes
     /// this much later.
     static let leadIn: TimeInterval = 0.4
+    /// After the link says the turn is over, how long speech may still take
+    /// to start before the thinking light goes. The server sends that only
+    /// after her last spoken sentence; this is a safety net.
+    static let speechGrace: TimeInterval = 2
 
     private(set) var phase = AivaLightPhase.gone
     private(set) var deadline: Date?
@@ -79,7 +83,9 @@ struct AivaLightMachine {
             }
         case (.idle(let replyTo), .thinking):
             // Over with nothing said here (failed, or sent elsewhere): it goes.
-            if replyTo != nil, replyTo == awaiting { set(.gone, until: nil) }
+            if replyTo != nil, replyTo == awaiting {
+                deadline = min(deadline ?? .distantFuture, now + Self.speechGrace)
+            }
         case (.sentence, .gone), (.sentence, .thinking), (.sentence, .speaking):
             set(.speaking, until: now + Self.patience)
         case (.quiet, .speaking):

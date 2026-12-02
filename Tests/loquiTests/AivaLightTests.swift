@@ -117,7 +117,20 @@ struct AivaLightTests {
         failed.handle(.idle(replyTo: 990), at: at(1.2))     // an earlier reply's late end doesn't count
         #expect(failed.phase == .thinking)
         failed.handle(.idle(replyTo: 991), at: at(4))
+        failed.tick(at(5.9))
+        #expect(failed.phase == .thinking)                  // a short safety net for late speech
+        failed.tick(at(6))
         #expect(failed.phase == .gone)
+
+        // Speech that does come in that window still plays with the light.
+        var late = AivaLightMachine()
+        late.handle(.listening, at: t0)
+        late.handle(.sent, at: at(1))
+        late.handle(.answering(channel: "f1", replyTo: 993), at: at(1.1))
+        late.handle(.idle(replyTo: 993), at: at(3))
+        _ = late.sentenceStarting(at: at(4))
+        late.tick(at(6))
+        #expect(late.phase == .speaking)
 
         // The Mini can't be reached: Loqui's note shows and the light goes.
         var unreachable = AivaLightMachine()
