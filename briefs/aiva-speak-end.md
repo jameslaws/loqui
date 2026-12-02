@@ -1,0 +1,7 @@
+# Brief: Fixer, Aiva replies fall back to Signal (empty closing speak frame)
+
+From aiva-voice's FIX-LOSTMSG: every F1 reply also lands on Signal. The server's closing speak frame (`last: true`, empty audio) is fed to Loqui's audio player; it fails ("couldn't read sentence N" in ~/Library/Logs/LoquiVoiceKey.log on James's MacBook after every reply), so Loqui answers `done ok:false` and the server falls back to Signal. Fix: treat a last frame with no audio as the end marker and answer `done ok:true` once the earlier sentences have played (AivaSpeechQueue in Sources/loqui/AivaVoice.swift). Keep `ok:false` for real failures (an unreadable sentence that had audio, playback error). Check the contract in jameslaws/aiva docs/contracts/assistant.md.
+
+Add tests: last-empty frame after N good sentences → done ok:true after they finish; last frame with audio → played, then done; a bad sentence → ok:false.
+
+Branch from `staging`, PR into `staging`; Mac CI and Windows jobs green. F1-toggle is also changing Aiva code in Loqui (VoiceKeyService/Shortcut): claim only your files and coordinate on the board. Ask me for the review, fix once, merge. Then install on James's MacBook via `ssh macbook "~/.local/bin/gui-run ..."` with the Aiva link and F1 still on (or hand the install to F1-toggle if it's about to install), confirm one reply plays and no Signal copy arrives (check the log shows done ok:true), and post done to me and aiva-voice/Lead. No Co-Authored-By lines; nothing private committed.
