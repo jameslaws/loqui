@@ -102,12 +102,16 @@ final class AivaSpeaker: NSObject, AVAudioPlayerDelegate {
     var onSentence: (AivaSpeech) -> TimeInterval = { _ in 0 }
     /// She has finished: nothing playing and no reply still coming.
     var onQuiet: () -> Void = {}
+    /// Whether anything shows her level (her light); without it, her audio
+    /// isn't measured at all.
+    var wantsLevel: () -> Bool = { false }
 
     private var queue = AivaSpeechQueue()
     private var player: AVAudioPlayer?
     /// The sentence playing now, as levels read from its audio, and how long
     /// the sound takes from the player to the speakers.
     private var levels: AivaVoiceLevels?
+    private var measuring: Task<Void, Never>?
     private var outputDelay: TimeInterval = 0
 
     func enqueue(_ speech: AivaSpeech) { apply(queue.enqueue(speech)) }
@@ -127,7 +131,7 @@ final class AivaSpeaker: NSObject, AVAudioPlayerDelegate {
         for effect in effects {
             switch effect {
             case .play(let speech): play(speech)
-            case .halt: player?.stop(); player = nil
+            case .halt: player?.stop(); player = nil; stopMeasuring()
             case .done(let id, let ok, let error):
                 voiceKeyLog("Aiva: done \(id) ok:\(ok)")
                 onDone(id, ok, error)
@@ -150,15 +154,17 @@ final class AivaSpeaker: NSObject, AVAudioPlayerDelegate {
         }
         next.delegate = self
         player = next
-        levels = nil
-        outputDelay = AivaSystem.outputLatency()
-        // Read her loudness off the main thread; it's ready a few
-        // milliseconds into the sentence.
-        let audio = speech.audio, format = speech.format
-        Task.detached(priority: .userInitiated) {
-            let read = AivaVoiceLevels(audio: audio, format: format)
-            await MainActor.run { [weak self] in
-                if let self, self.player === next { self.levels = read }
+        stopMeasuring()
+        if wantsLevel() {
+            outputDelay = AivaSystem.outputLatency()
+            // Read her loudness off the main thread; it's ready a few
+            // milliseconds into the sentence.
+            let audio = speech.audio, format = speech.format
+            measuring = Task.detached(priority: .userInitiated) {
+                let read = AivaVoiceLevels(audio: audio, format: format)
+                await MainActor.run { [weak self] in
+                    if let self, self.player === next, !Task.isCancelled { self.levels = read }
+                }
             }
         }
         let hold = onSentence(speech)
@@ -168,11 +174,20 @@ final class AivaSpeaker: NSObject, AVAudioPlayerDelegate {
         }
     }
 
+    /// The sentence ended or was stopped: drop its levels and any reading
+    /// still under way.
+    private func stopMeasuring() {
+        measuring?.cancel()
+        measuring = nil
+        levels = nil
+    }
+
     nonisolated func audioPlayerDidFinishPlaying(_ finished: AVAudioPlayer, successfully flag: Bool) {
         let id = ObjectIdentifier(finished)
         Task { @MainActor in
             guard let player = self.player, ObjectIdentifier(player) == id else { return }
             self.player = nil
+            self.stopMeasuring()
             self.apply(self.queue.finished(ok: flag, error: flag ? nil : "playback stopped"))
         }
     }
@@ -182,6 +197,7 @@ final class AivaSpeaker: NSObject, AVAudioPlayerDelegate {
         Task { @MainActor in
             guard let player = self.player, ObjectIdentifier(player) == id else { return }
             self.player = nil
+            self.stopMeasuring()
             self.apply(self.queue.finished(ok: false, error: "couldn't decode the audio"))
         }
     }
@@ -277,7 +293,7 @@ struct AivaVoiceLevels: Equatable, Sendable {
                     mNumberChannels: 1, mDataByteSize: UInt32(raw.count), mData: raw.baseAddress))
                 return ExtAudioFileRead(ext, &frames, &list)
             }
-            guard status == noErr else { return nil }
+            guard status == noErr, !Task.isCancelled else { return nil }
             if frames == 0 { break }
             for sample in samples.prefix(Int(frames)) {
                 sum += Double(sample * sample)
