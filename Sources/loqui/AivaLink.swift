@@ -13,6 +13,16 @@ struct AivaSpeech: Equatable {
     let audio: Data
 }
 
+/// The server's `turn`: she started a reply to message `replyTo` (on
+/// `channel`, "f1" for the Aiva key), or that turn is over, answered, failed
+/// or stopped. For a reply said on this Mac, it's over only after its last
+/// sentence.
+struct AivaTurn: Equatable {
+    let answering: Bool
+    let replyTo: Int?
+    let channel: String?
+}
+
 /// A frame from the server on `WS /api/assistant/link`. Unknown frames are
 /// ignored, as the contract asks of readers.
 enum AivaLinkCommand: Equatable {
@@ -20,6 +30,7 @@ enum AivaLinkCommand: Equatable {
     case speak(AivaSpeech)
     case stop(id: String)
     case open(id: String, url: String?, path: String?)
+    case turn(AivaTurn)
     case ping
 
     static func parse(_ text: String) -> AivaLinkCommand? {
@@ -31,6 +42,11 @@ enum AivaLinkCommand: Equatable {
             return .welcome(presenceEvery: json["presence_every"] as? Int)
         case "ping":
             return .ping
+        case "turn":
+            let state = json["state"] as? String
+            guard state == "answering" || state == "idle" else { return nil }
+            return .turn(AivaTurn(answering: state == "answering", replyTo: json["reply_to"] as? Int,
+                                  channel: json["channel"] as? String))
         case "stop":
             return id.map { .stop(id: $0) }
         case "open":
@@ -106,6 +122,8 @@ final class AivaLink: NSObject, ObservableObject {
         speaker.onDone = { [weak self] id, ok, error in
             self?.send(AivaLinkFrame.done(id: id, ok: ok, error: error))
         }
+        speaker.onSentence = { AivaLight.shared.sentenceStarting() }
+        speaker.onQuiet = { AivaLight.shared.handle(.quiet) }
         presence.onReport = { [weak self] report in
             self?.send(report.frame)
         }
@@ -204,6 +222,10 @@ final class AivaLink: NSObject, ObservableObject {
         case .open(let id, let url, let path):
             let result = AivaOpener.open(url: url, path: path)
             send(AivaLinkFrame.done(id: id, ok: result == nil, error: result))
+        case .turn(let turn):
+            AivaLight.shared.handle(turn.answering
+                ? .answering(channel: turn.channel, replyTo: turn.replyTo)
+                : .idle(replyTo: turn.replyTo))
         case nil:
             break
         }
@@ -233,6 +255,7 @@ final class AivaLink: NSObject, ObservableObject {
         if reason != lastLoggedLoss { voiceKeyLog("Aiva link lost: \(reason)") }   // once, not every retry
         lastLoggedLoss = reason
         disconnect()
+        AivaLight.shared.handle(.linkLost)   // no answer can come now
         status = .unreachable(reason)
         let delay = retryDelay
         retryDelay = min(retryDelay * 2, 60)

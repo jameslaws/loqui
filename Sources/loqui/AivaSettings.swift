@@ -12,12 +12,28 @@ final class AivaSettings: ObservableObject {
     nonisolated static let enabledKey = "loqui.aiva.enabled"
     nonisolated static let serverKey = "loqui.aiva.server"
     nonisolated static let linkedKeyIdKey = "loqui.aiva.linkedKeyId"
+    nonisolated static let showLightKey = "loqui.aiva.showLight"
+    nonisolated static let lightPlaceKey = "loqui.aiva.lightPlace"
 
     @Published var enabled: Bool {
         didSet {
             UserDefaults.standard.set(enabled, forKey: Self.enabledKey)
             AivaLink.shared.refresh()
+            AivaLight.shared.settingsChanged()
         }
+    }
+
+    /// Show Aiva on screen: her light while she listens, thinks and speaks.
+    /// On unless turned off; it only ever shows with the link on.
+    @Published var showLight: Bool {
+        didSet {
+            UserDefaults.standard.set(showLight, forKey: Self.showLightKey)
+            AivaLight.shared.settingsChanged()
+        }
+    }
+
+    @Published var lightPlace: AivaLightPlace {
+        didSet { UserDefaults.standard.set(lightPlace.rawValue, forKey: Self.lightPlaceKey) }
     }
 
     @Published var server: String {
@@ -41,8 +57,15 @@ final class AivaSettings: ObservableObject {
         let defaults = UserDefaults.standard
         enabled = defaults.bool(forKey: Self.enabledKey)
         server = defaults.string(forKey: Self.serverKey) ?? ""
+        (showLight, lightPlace) = Self.lightChoices(defaults)
         let saved = defaults.string(forKey: Self.linkedKeyIdKey)
         linkedKeyId = saved != nil && AivaDeviceKey.load()?.keyId == saved ? saved : nil
+    }
+
+    /// Show Aiva on screen and Where, as saved: on and above the Dock until changed.
+    nonisolated static func lightChoices(_ defaults: UserDefaults) -> (show: Bool, place: AivaLightPlace) {
+        (defaults.object(forKey: showLightKey) as? Bool ?? true,
+         defaults.string(forKey: lightPlaceKey).flatMap(AivaLightPlace.init) ?? .aboveDock)
     }
 
     var serverURL: URL? { Self.normalize(server) }

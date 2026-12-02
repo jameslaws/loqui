@@ -378,6 +378,9 @@ final class VoiceKeyCenter: VoiceRecorder {
     private var finishing = false                 // stop()'s async drain is still in flight
     private var watchdog: Task<Void, Never>?      // max-duration safety auto-stop
     private let hud = VoiceKeyHUD()
+    /// This recording is the Aiva key's with her light on: the light shows it
+    /// instead of the dictation bar.
+    private var lightOn = false
     private var levelSink: AnyCancellable?
     private var recordingStartedAt: Date?         // for the logged dictation duration
     private var warnedAboutAudio = false
@@ -441,13 +444,21 @@ final class VoiceKeyCenter: VoiceRecorder {
         recordingStartedAt = Date()
         TranscriberState.shared.recording = true
         TranscriberState.shared.route = route
-        // Say where the words will go whenever there's a choice of two.
-        hud.show(destination: route == .aiva ? "To Aiva"
-                 : AivaSettings.shared.enabled ? "Typing" : nil)
-        // Drive the HUD waveform off the live mic level.
+        lightOn = route == .aiva && AivaLight.shared.allowed
+        if lightOn {
+            AivaLight.shared.handle(.listening)
+        } else {
+            // Say where the words will go whenever there's a choice of two.
+            hud.show(destination: route == .aiva ? "To Aiva"
+                     : AivaSettings.shared.enabled ? "Typing" : nil)
+        }
+        // Drive the HUD waveform, or her light, off the live mic level.
         levelSink = transcriber.$level
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] in self?.hud.push(level: $0) }
+            .sink { [weak self] level in
+                guard let self else { return }
+                if self.lightOn { AivaLight.shared.micLevel(level) } else { self.hud.push(level: level) }
+            }
         warnedAboutAudio = false
         watchdog?.cancel()
         watchdog = startWatchdog()
@@ -459,6 +470,7 @@ final class VoiceKeyCenter: VoiceRecorder {
                 TranscriberState.shared.route = nil
                 levelSink = nil
                 watchdog?.cancel(); watchdog = nil
+                if lightOn { AivaLight.shared.handle(.notSent) }
                 hud.notice("loqui needs microphone access to hear you")
             } else if let pending {
                 finish(pending)
@@ -486,7 +498,12 @@ final class VoiceKeyCenter: VoiceRecorder {
         TranscriberState.shared.recording = false
         TranscriberState.shared.route = nil
         levelSink = nil
-        hud.finishing()
+        if lightOn {
+            // From letting go until her first word, the light shows her thinking.
+            AivaLight.shared.handle(stop.delivery == .aiva ? .sent : .notSent)
+        } else {
+            hud.finishing()
+        }
         Task { @MainActor in
             defer { finishing = false }   // clears on every exit, freeing the next start
             // end() finalizes the analyzer so the tail of the dictation lands
@@ -494,6 +511,7 @@ final class VoiceKeyCenter: VoiceRecorder {
             let raw = await transcriber.end().trimmingCharacters(in: .whitespacesAndNewlines)
             guard !raw.isEmpty else {
                 voiceKeyLog("dictation ended (\(reason)) after \(Int(spoken ?? 0))s with no text")
+                if lightOn { AivaLight.shared.handle(.notSent) }
                 hud.hide()
                 return
             }
@@ -547,8 +565,9 @@ final class VoiceKeyCenter: VoiceRecorder {
         let sent = await AivaLink.shared.sendSpoken(text)
         voiceKeyLog("Aiva message ended (\(reason)) — \(words) words in \(Int(spoken ?? 0))s, \(sent ? "sent" : "NOT sent")")
         if sent {
-            hud.finished(label: "Sent to Aiva")
+            if !lightOn { hud.finished(label: "Sent to Aiva") }
         } else {
+            if lightOn { AivaLight.shared.handle(.notSent) }   // it goes, and the note says why
             Self.copy(text)
             hud.notice("Couldn’t reach Aiva. Your words are on the clipboard.")
         }
@@ -570,229 +589,5 @@ final class VoiceKeyCenter: VoiceRecorder {
         up.flags = .maskCommand
         down.post(tap: .cghidEventTap)
         up.post(tap: .cghidEventTap)
-    }
-}
-
-// MARK: - Floating HUD
-
-/// JamesLaws.com magenta (#E91E63).
-private let hudMagenta = Color.loquiMagenta
-
-private enum VoiceKeyHUDPhase { case listening, finishing, done }
-
-/// Non-activating borderless panel pinned bottom-center. Presence-forward: a
-/// magenta dot + a live waveform driven by the mic level while listening, then
-/// a brief checkmark + the cleaned, pasted text. Never takes focus, so the
-/// frontmost app keeps it and receives the synthesized ⌘V.
-@MainActor
-private final class VoiceKeyHUD {
-    private var panel: NSPanel?
-    private let model = VoiceKeyHUDModel()
-    private var hideWork: Task<Void, Never>?
-
-    /// `destination` names where the words will go ("To Aiva", "Typing"); nil
-    /// shows none.
-    func show(destination: String?) {
-        hideWork?.cancel()
-        model.reset()
-        model.destination = destination ?? ""
-        model.phase = .listening
-        ensurePanel()
-        position()
-        panel?.orderFrontRegardless()
-    }
-
-    func push(level: Double) { model.push(level) }
-
-    func finishing() {
-        hideWork?.cancel()
-        model.phase = .finishing
-        ensurePanel()
-        panel?.orderFrontRegardless()
-    }
-
-    /// Confirm the dictation. When it pasted into a real text field, the text is
-    /// already on screen — so just a quick checkmark, no redundant copy. Only
-    /// when there was no paste target do we surface the text (it's on the
-    /// clipboard) so it isn't lost.
-    func finished(label: String = "Pasted") {
-        present(text: "", label: label, error: false, seconds: 0.9)
-    }
-
-    /// A brief notice (e.g. a permission problem), then fade.
-    func notice(_ message: String, seconds: Double = 1.8) {
-        present(text: message, label: "", error: true, seconds: seconds)
-    }
-
-    private func present(text: String, label: String, error: Bool, seconds: Double) {
-        hideWork?.cancel()
-        model.resultText = text
-        model.doneLabel = label
-        model.doneIsError = error
-        model.phase = .done
-        ensurePanel()
-        position()
-        panel?.orderFrontRegardless()
-        hideWork = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled else { return }
-            hide()
-        }
-    }
-
-    func hide() { panel?.orderOut(nil) }
-
-    private func ensurePanel() {
-        guard panel == nil else { return }
-        let p = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 700, height: 260),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered, defer: false
-        )
-        p.level = .statusBar
-        p.isOpaque = false
-        p.backgroundColor = .clear
-        p.hasShadow = false
-        p.ignoresMouseEvents = true
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        p.contentView = NSHostingView(rootView: VoiceKeyHUDView(model: model))
-        panel = p
-    }
-
-    private func position() {
-        guard let panel, let screen = NSScreen.main else { return }
-        let frame = screen.visibleFrame
-        panel.setFrameOrigin(NSPoint(
-            x: frame.midX - panel.frame.width / 2,
-            y: frame.minY + 56
-        ))
-    }
-}
-
-@MainActor
-private final class VoiceKeyHUDModel: ObservableObject {
-    static let barCount = 21   // odd, so there's a true center
-
-    @Published var phase: VoiceKeyHUDPhase = .listening
-    @Published var level: Double = 0
-    @Published var resultText = ""      // shown only when there's no paste target
-    @Published var doneLabel = ""       // "Pasted" / "On clipboard"
-    @Published var doneIsError = false
-    @Published var destination = ""     // where the words in progress will go
-
-    func reset() {
-        level = 0
-        resultText = ""
-    }
-
-    /// Latest mic amplitude (0…1), lightly smoothed so the waveform swells and
-    /// settles instead of snapping frame to frame.
-    func push(_ newLevel: Double) {
-        let l = min(1, max(0, newLevel))
-        level = level * 0.25 + l * 0.75   // responsive, only light smoothing
-    }
-}
-
-private struct VoiceKeyHUDView: View {
-    @ObservedObject var model: VoiceKeyHUDModel
-    @State private var pulse = false
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Spacer(minLength: 0)
-            pill
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .environment(\.colorScheme, .dark)
-    }
-
-    private var pill: some View {
-        HStack(spacing: 14) {
-            switch model.phase {
-            case .listening, .finishing:
-                // Brand-cohesive: the live waveform sits between magenta quote
-                // marks — your voice, captured as a quote (echoes the app icon).
-                Image(systemName: "quote.opening")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(hudMagenta)
-                    .opacity(pulse ? 0.5 : 1)
-                    .onAppear {
-                        withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) {
-                            pulse = true
-                        }
-                    }
-                if model.phase == .finishing {
-                    // Distinct "processing" look so it doesn't read as still-listening.
-                    ProgressView().controlSize(.small).tint(hudMagenta).frame(width: 56, height: 28)
-                } else {
-                    waveform
-                }
-                Image(systemName: "quote.closing")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(hudMagenta)
-                    .opacity(pulse ? 0.5 : 1)
-                if !model.destination.isEmpty {
-                    Text(model.destination.uppercased())
-                        .font(.system(size: 11, weight: .bold))
-                        .tracking(2)
-                        .foregroundStyle(.white.opacity(0.92))
-                }
-            case .done:
-                Image(systemName: model.doneIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                    .font(.system(size: 18))
-                    .foregroundStyle(hudMagenta)
-                if !model.resultText.isEmpty {
-                    Text(model.resultText)
-                        .font(.system(size: 15, design: .serif))
-                        .foregroundStyle(.white.opacity(0.92))
-                        .lineLimit(8)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: 480, alignment: .leading)
-                }
-                if !model.doneLabel.isEmpty {
-                    Text(model.doneLabel.uppercased())
-                        .font(.system(size: 10, weight: .bold))
-                        .tracking(2)
-                        .foregroundStyle(hudMagenta.opacity(0.85))
-                }
-            }
-        }
-        .padding(.horizontal, 22)
-        .padding(.vertical, 13)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(hudMagenta.opacity(0.22), lineWidth: 1)
-        )
-        .fixedSize()
-    }
-
-    private var waveform: some View {
-        TimelineView(.animation) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate
-            HStack(spacing: 4) {
-                ForEach(0..<VoiceKeyHUDModel.barCount, id: \.self) { i in
-                    Capsule()
-                        .fill(hudMagenta)
-                        .frame(width: 3.5, height: barHeight(i, t))
-                }
-            }
-            .frame(height: 32)
-        }
-    }
-
-    /// Symmetric, center-weighted waveform: a bell envelope (tallest in the
-    /// middle, shorter at the edges) whose overall amplitude swells with your
-    /// live mic level, plus a per-bar oscillation so it shimmers like a real
-    /// voice instead of scrolling past. 3pt floor reads as a baseline at rest.
-    private func barHeight(_ i: Int, _ t: Double) -> CGFloat {
-        let n = Double(VoiceKeyHUDModel.barCount)
-        let c = (n - 1) / 2
-        let d = abs(Double(i) - c) / c                  // 0 at center → 1 at edges
-        let env = 0.3 + 0.7 * cos(d * .pi / 2)          // bell: 1 center, 0.3 edges
-        let osc = 0.2 + 0.8 * (0.5 + 0.5 * sin(t * 9 + Double(i) * 0.85))
-        let amp = pow(model.level, 0.45)                // gamma-boosted live level
-        return CGFloat(3 + 33 * env * (0.05 + amp * 0.95) * osc)
     }
 }
