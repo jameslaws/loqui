@@ -260,11 +260,8 @@ final class AivaLight {
     private var lastStep: CFTimeInterval?
     private var clock = 0.0, spin = 0.0          // seconds and turn since it appeared
 
-    /// The light shows only with the Aiva link and Show Aiva on screen both
-    /// on, and never in a Zoom meeting or a Zencastr recording.
-    var allowed: Bool {
-        AivaSettings.shared.enabled && AivaSettings.shared.showLight && !AivaLink.shared.onAir
-    }
+    /// The light shows only with the Aiva link and Show Aiva on screen both on.
+    var allowed: Bool { AivaSettings.shared.enabled && AivaSettings.shared.showLight }
 
     var phase: AivaLightPhase { machine.phase }
 
@@ -324,12 +321,6 @@ final class AivaLight {
     private func step(_ now: CFTimeInterval) -> AivaLightFrame? {
         let dt = lastStep.map { now - $0 } ?? 1.0 / 60
         lastStep = now
-        if AivaLink.shared.onAir {
-            // A call or recording started while it showed: gone at once, no fade.
-            machine.handle(.off, at: Date())
-            previewStart = nil
-            mix = AivaLightMix()
-        }
         machine.tick(Date())
         let moment: AivaLightMoment
         if let start = previewStart {

@@ -107,8 +107,6 @@ final class AivaLink: NSObject, ObservableObject {
     let speaker = AivaSpeaker()
 
     private let presence = AivaPresenceReporter()
-    /// In a Zoom meeting or a Zencastr recording, as last sampled.
-    var onAir: Bool { presence.current?.onAir ?? false }
     private var socket: URLSessionWebSocketTask?
     private var session: URLSession?
     private var generation = 0                  // bumps on every (re)connect, so stale tasks stand down

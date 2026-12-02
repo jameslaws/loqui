@@ -158,8 +158,8 @@ enum AivaFireflies {
 // MARK: - The window
 
 /// The light's window: borderless, never takes focus or clicks, on every Space
-/// and over full-screen apps, and asks macOS to leave it out of screen captures
-/// (whether a recording honours that is checked on the MacBook, ORB-10).
+/// and over full-screen apps. It shows in screen shares and recordings like
+/// any window: people can see you're talking to her.
 /// It draws only while shown.
 @MainActor
 final class AivaLightWindow: NSObject {
@@ -183,7 +183,6 @@ final class AivaLightWindow: NSObject {
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
-        panel.sharingType = .none
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.contentView = view
     }

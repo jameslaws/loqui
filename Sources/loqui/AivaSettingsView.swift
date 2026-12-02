@@ -65,7 +65,7 @@ struct AivaSettingsView: View {
                         Button("Preview") { AivaLight.shared.preview() }
                             .disabled(!settings.showLight)
                     }
-                    Text("A soft light shows on the screen you're using while you hold the Aiva key, while she works out her answer and while she speaks on this Mac, then fades away. It never takes a click or the keyboard, and it hides during a Zoom meeting or a Zencastr recording.")
+                    Text("A soft light shows on the screen you're using while you hold the Aiva key, while she works out her answer and while she speaks on this Mac, then fades away. It never takes a click or the keyboard.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
