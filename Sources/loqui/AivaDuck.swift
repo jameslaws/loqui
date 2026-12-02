@@ -32,11 +32,19 @@ struct AivaDuckMix {
         return level == 0 ? 1 : Float(pow(10, level / 20))
     }
 
-    /// Copies `frames` frames of the other apps' sound to the speakers,
-    /// turned down. Buffers are interleaved floats; a missing input is
-    /// silence. Runs on the audio thread, so it allocates nothing.
-    mutating func render(_ input: UnsafeMutableAudioBufferListPointer?, into output: UnsafeMutableAudioBufferListPointer,
+    /// Copies `frames` frames of the other apps' sound to every output
+    /// buffer, turned down. The tap's buffer comes in on its own: the
+    /// aggregate's other inputs (a headset's microphone) are never played.
+    /// Buffers are interleaved floats; no tap buffer is silence. Runs on the
+    /// audio thread, so it allocates nothing.
+    mutating func render(tap: AudioBuffer?, into output: UnsafeMutableAudioBufferListPointer,
                          frames: Int, ducked: Bool) {
+        var from: UnsafeMutablePointer<Float>?, fromWidth = 0, fromFrames = 0
+        if let tap, tap.mNumberChannels > 0 {
+            from = tap.mData?.assumingMemoryBound(to: Float.self)
+            fromWidth = Int(tap.mNumberChannels)
+            fromFrames = Int(tap.mDataByteSize) / 4 / fromWidth
+        }
         for frame in 0..<frames {
             let gain = next(ducked: ducked)
             for b in 0..<output.count {
@@ -44,18 +52,19 @@ struct AivaDuckMix {
                 guard let target = out.mData?.assumingMemoryBound(to: Float.self) else { continue }
                 let width = Int(out.mNumberChannels)
                 guard width > 0, (frame + 1) * width * 4 <= Int(out.mDataByteSize) else { continue }
-                var from: UnsafeMutablePointer<Float>?, fromWidth = 0
-                if let input, b < input.count, input[b].mNumberChannels > 0,
-                   (frame + 1) * Int(input[b].mNumberChannels) * 4 <= Int(input[b].mDataByteSize) {
-                    from = input[b].mData?.assumingMemoryBound(to: Float.self)
-                    fromWidth = Int(input[b].mNumberChannels)
-                }
                 for channel in 0..<width {
-                    let sample = from.map { $0[frame * fromWidth + min(channel, fromWidth - 1)] } ?? 0
+                    let sample = frame < fromFrames ? from.map { $0[frame * fromWidth + min(channel, fromWidth - 1)] } ?? 0 : 0
                     target[frame * width + channel] = sample * gain
                 }
             }
         }
+    }
+
+    /// Which of the aggregate's input buffers is the tap's: Core Audio puts
+    /// the sub-device's own inputs (a headset's microphone) first, then the
+    /// tap. Nil when the input has no buffer past them.
+    static func tapBuffer(inputs: Int, deviceInputStreams: Int) -> Int? {
+        deviceInputStreams < inputs ? deviceInputStreams : nil
     }
 }
 
@@ -137,7 +146,8 @@ final class AivaDucker: AivaDucking {
             return
         }
         aggregate = device
-        let renderer = Renderer(rate: AivaSystem.sampleRate(of: device) ?? 48_000)
+        let renderer = Renderer(rate: AivaSystem.sampleRate(of: device) ?? 48_000,
+                                deviceInputStreams: AivaSystem.inputStreamCount(of: output))
         renderer.ducked.store(true, ordering: .relaxed)
         var procID: AudioDeviceIOProcID?
         let made = AudioDeviceCreateIOProcIDWithBlock(&procID, device, nil) { _, input, _, output, _ in
@@ -203,15 +213,20 @@ final class AivaDucker: AivaDucking {
     private final class Renderer: @unchecked Sendable {
         let ducked = Atomic<Bool>(false)
         private var mix: AivaDuckMix
+        private let deviceInputStreams: Int
 
-        init(rate: Double) { mix = AivaDuckMix(rate: rate) }
+        init(rate: Double, deviceInputStreams: Int) {
+            mix = AivaDuckMix(rate: rate)
+            self.deviceInputStreams = deviceInputStreams
+        }
 
         func render(_ input: UnsafePointer<AudioBufferList>, _ output: UnsafeMutablePointer<AudioBufferList>) {
             let out = UnsafeMutableAudioBufferListPointer(output)
             guard let first = out.first, first.mNumberChannels > 0 else { return }
             let frames = Int(first.mDataByteSize) / MemoryLayout<Float>.size / Int(first.mNumberChannels)
-            let from = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
-            mix.render(from, into: out, frames: frames, ducked: ducked.load(ordering: .relaxed))
+            let inputs = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
+            let tap = AivaDuckMix.tapBuffer(inputs: inputs.count, deviceInputStreams: deviceInputStreams).map { inputs[$0] }
+            mix.render(tap: tap, into: out, frames: frames, ducked: ducked.load(ordering: .relaxed))
         }
     }
 }
@@ -262,6 +277,14 @@ extension AivaSystem {
         var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
         guard AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &uid) == noErr, let uid else { return nil }
         return uid.takeRetainedValue() as String
+    }
+
+    /// How many input streams a device has (a headset's microphone is one).
+    static func inputStreamCount(of device: AudioObjectID) -> Int {
+        var addr = address(kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(device, &addr, 0, nil, &size) == noErr else { return 0 }
+        return Int(size) / MemoryLayout<AudioStreamID>.size
     }
 
     static func sampleRate(of device: AudioObjectID) -> Double? {

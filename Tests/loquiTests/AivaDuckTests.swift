@@ -83,6 +83,38 @@ struct AivaDuckTests {
     }
 }
 
+extension AivaDuckTests {
+    @Test("DUCK-03: With a headset, the others' sound plays back, never its microphone")
+    func headsetMicrophoneIsNeverPlayed() {
+        // A USB headset: the aggregate hands over its microphone first, then the tap.
+        #expect(AivaDuckMix.tapBuffer(inputs: 2, deviceInputStreams: 1) == 1)
+        #expect(AivaDuckMix.tapBuffer(inputs: 1, deviceInputStreams: 0) == 0)
+        #expect(AivaDuckMix.tapBuffer(inputs: 1, deviceInputStreams: 1) == nil)   // no tap buffer: silence
+
+        // The same layout through the mix: the tap's tone comes out, the mic's buzz doesn't.
+        let frames = 256
+        var microphone = [Float](repeating: 0.9, count: frames)
+        var tone = (0..<frames * 2).map { Float(0.25 * sin(Double($0 / 2) * 0.3)) }
+        var output = [Float](repeating: 0, count: frames * 2)
+        var mix = AivaDuckMix(rate: 48_000)
+        microphone.withUnsafeMutableBytes { mic in
+            tone.withUnsafeMutableBytes { tap in
+                output.withUnsafeMutableBytes { out in
+                    let inputs = AudioBufferList.allocate(maximumBuffers: 2)
+                    let to = AudioBufferList.allocate(maximumBuffers: 1)
+                    defer { free(inputs.unsafeMutablePointer); free(to.unsafeMutablePointer) }
+                    inputs[0] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(mic.count), mData: mic.baseAddress)
+                    inputs[1] = AudioBuffer(mNumberChannels: 2, mDataByteSize: UInt32(tap.count), mData: tap.baseAddress)
+                    to[0] = AudioBuffer(mNumberChannels: 2, mDataByteSize: UInt32(out.count), mData: out.baseAddress)
+                    let pick = AivaDuckMix.tapBuffer(inputs: inputs.count, deviceInputStreams: 1).map { inputs[$0] }
+                    mix.render(tap: pick, into: to, frames: frames, ducked: false)
+                }
+            }
+        }
+        #expect(output == tone)
+    }
+}
+
 @MainActor
 final class FakeDucker: AivaDucking {
     var calls: [String] = []
@@ -93,15 +125,14 @@ final class FakeDucker: AivaDucking {
 /// Runs one interleaved stereo cycle through the mix, as the audio thread does.
 private func render(_ mix: inout AivaDuckMix, _ input: [Float], frames: Int, ducked: Bool) -> [Float] {
     var input = input
-    var output = [Float](repeating: 0, count: input.count)
+    var output = [Float](repeating: 0, count: frames * 2)
     input.withUnsafeMutableBytes { inBytes in
         output.withUnsafeMutableBytes { outBytes in
-            let from = AudioBufferList.allocate(maximumBuffers: 1)
             let to = AudioBufferList.allocate(maximumBuffers: 1)
-            defer { free(from.unsafeMutablePointer); free(to.unsafeMutablePointer) }
-            from[0] = AudioBuffer(mNumberChannels: 2, mDataByteSize: UInt32(inBytes.count), mData: inBytes.baseAddress)
+            defer { free(to.unsafeMutablePointer) }
             to[0] = AudioBuffer(mNumberChannels: 2, mDataByteSize: UInt32(outBytes.count), mData: outBytes.baseAddress)
-            mix.render(from, into: to, frames: frames, ducked: ducked)
+            let tap = AudioBuffer(mNumberChannels: 2, mDataByteSize: UInt32(inBytes.count), mData: inBytes.baseAddress)
+            mix.render(tap: tap, into: to, frames: frames, ducked: ducked)
         }
     }
     return output
