@@ -53,28 +53,32 @@ struct AivaKeyTests {
 }
 
 /// F1 presses like F5: tap to start and tap to send, or hold and let go. The
-/// machine is driven with real key edges; the recorder stands in for the mic
-/// and transcription and hands each stop to the real `VoiceDelivery` rule.
+/// machine is driven with real key edges. The recorder keeps the real
+/// `VoiceRecordingState` bookkeeping and stands in only for the microphone,
+/// which can be refused or slow to start.
 @MainActor
 struct AivaKeyGestureTests {
     private let f1: Int64 = 122, f5: Int64 = 96
 
     private final class Recorder: VoiceRecorder {
-        var recordingActive = false
         var micAllowed = true
+        var micSlow = false             // the mic stays "starting" until `micUp()`
         var delivered: [VoiceDelivery] = []
-        private var route = VoiceRoute.paste
+        private var state = VoiceRecordingState()
+
+        var recordingActive: Bool { state.active }
 
         func startRecording(_ route: VoiceRoute) {
-            guard !recordingActive, micAllowed else { return }
-            self.route = route
-            recordingActive = true
+            guard state.start(route) else { return }
+            if !micSlow { micUp() }
+        }
+
+        func micUp() {
+            if let stop = state.began(micAllowed) { delivered.append(stop.delivery) }
         }
 
         func stopRecording(reason: String, stoppedBy: VoiceRoute?) {
-            guard recordingActive else { return }
-            recordingActive = false
-            delivered.append(VoiceDelivery.after(started: route, stoppedBy: stoppedBy))
+            if let stop = state.stop(reason: reason, stoppedBy: stoppedBy) { delivered.append(stop.delivery) }
         }
     }
 
@@ -153,6 +157,26 @@ struct AivaKeyGestureTests {
         plainSequencesWork()
         tap(f1); tap(f5); tap(f5); tap(f1)
         #expect(recorder.delivered.suffix(2) == [.clipboard, .clipboard])
+    }
+
+    @Test("While the mic is still starting, the first stop decides: F1, F5, F1 never sends to Aiva")
+    func slowMicFirstStopDecides() {
+        recorder.micSlow = true
+        tap(f1); tap(f5); tap(f1)
+        #expect(recorder.delivered.isEmpty)            // nothing happens until the mic is up
+        recorder.micUp()
+        #expect(recorder.delivered == [.clipboard])
+        #expect(!recorder.recordingActive)
+
+        tap(f1); tap(f1); tap(f5)                      // started and ended by F1: sent, whatever comes next
+        recorder.micUp()
+        #expect(recorder.delivered.last == .aiva)
+
+        tap(f5); tap(f1); tap(f5)
+        recorder.micUp()
+        #expect(recorder.delivered.last == .clipboard)
+        recorder.micSlow = false
+        plainSequencesWork()
     }
 
     @Test("A forgotten Aiva recording that stops on silence is not sent; dictation still types")
