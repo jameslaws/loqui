@@ -19,13 +19,17 @@ enum AivaLightPlace: String, CaseIterable, Identifiable {
         }
     }
 
-    /// The light's square window, centred on the screen: its middle sits 82
-    /// points above the Dock, or 70 under the menu bar, as in the plan.
-    func frame(side: CGFloat, visible: NSRect) -> NSRect {
-        let midY: CGFloat = switch self {
-        case .aboveDock: visible.minY + 82
-        case .underMenuBar: visible.maxY - 70
+    /// The light's square window, centred across the screen. The light, at
+    /// its biggest `reach` from its middle, sits a small gap above the Dock or
+    /// under the menu bar, and never past the screen's usable edges.
+    func frame(side: CGFloat, reach: CGFloat, visible: NSRect) -> NSRect {
+        let gap: CGFloat = 12
+        let wanted: CGFloat = switch self {
+        case .aboveDock: visible.minY + gap + reach
+        case .underMenuBar: visible.maxY - gap - reach
         }
+        // On a very short screen it sits in the middle.
+        let midY = visible.height >= 2 * reach ? min(max(wanted, visible.minY + reach), visible.maxY - reach) : visible.midY
         return NSRect(x: visible.midX - side / 2, y: midY - side / 2, width: side, height: side)
     }
 }
@@ -128,11 +132,27 @@ struct AivaLightMachine {
 }
 
 /// One moment of the light, as the drawing takes it: how present it is (`p`),
-/// how much of each state's colours and shape, the two voice levels, and how
-/// far it has scattered on its way out. Every value is 0…1.
+/// how much of each state's colours and shape, the two voice levels, a much
+/// slower level for Reduce Motion (`calm`), and how far it has scattered on
+/// its way out. Every value is 0…1.
 struct AivaLightMoment: Equatable {
     var p = 0.0, listen = 1.0, think = 0.0, speak = 0.0
-    var mic = 0.0, voice = 0.0, leaving = 0.0
+    var mic = 0.0, voice = 0.0, calm = 0.0, leaving = 0.0
+}
+
+/// A level smoothed so the light breathes instead of jittering: it rises
+/// within `rise` seconds and settles over `fall`, whatever the frame rate.
+struct AivaLevelFollower {
+    let rise: Double, fall: Double
+    private(set) var value = 0.0
+
+    init(rise: Double, fall: Double) { self.rise = rise; self.fall = fall }
+
+    mutating func step(_ target: Double, _ dt: Double) -> Double {
+        let time = target > value ? rise : fall
+        value += (target - value) * (1 - exp(-max(0, dt) / time))
+        return value
+    }
 }
 
 /// Turns the phase into smooth movement: it gathers out of nothing in 0.7 s,
@@ -143,7 +163,12 @@ struct AivaLightMix {
 
     private var arrive = 0.0, leave = 0.0
     private var weights = [1.0, 0.0, 0.0]       // listening, thinking, speaking
-    private var mic = 0.0, voice = 0.0
+    /// Your voice: it swells as you start and settles slowly between words.
+    private var mic = AivaLevelFollower(rise: 0.05, fall: 0.45)
+    /// Hers: quicker to settle, so it pulses with each syllable.
+    private var voice = AivaLevelFollower(rise: 0.03, fall: 0.15)
+    /// Reduce Motion: a gentle swell with the talking, no pulsing.
+    private var calm = AivaLevelFollower(rise: 0.6, fall: 1.2)
     private(set) var done = true
 
     mutating func step(_ dt: Double, phase: AivaLightPhase, mic newMic: Double, voice newVoice: Double) -> AivaLightMoment {
@@ -158,14 +183,15 @@ struct AivaLightMix {
             let target = Self.target(phase)
             for i in 0..<3 { weights[i] = approach(weights[i], target[i], dt / Self.changeTime) }
         }
-        mic = follow(mic, phase == .listening ? newMic : 0, dt)
-        voice = follow(voice, phase == .speaking ? newVoice : 0, dt)
+        let mic = mic.step(phase == .listening ? newMic : 0, dt)
+        let voice = voice.step(phase == .speaking ? newVoice : 0, dt)
+        let calm = calm.step(phase == .listening ? newMic : phase == .speaking ? newVoice : 0, dt)
         let leaving = smooth(leave)
         if phase == .gone, leave >= 1 { done = true }
         return AivaLightMoment(
             p: done ? 0 : smooth(arrive) * (1 - leaving),
             listen: smooth(weights[0]), think: smooth(weights[1]), speak: smooth(weights[2]),
-            mic: mic, voice: voice, leaving: leaving)
+            mic: mic, voice: voice, calm: calm, leaving: leaving)
     }
 
     private static func target(_ phase: AivaLightPhase) -> [Double] {
@@ -178,11 +204,6 @@ struct AivaLightMix {
 
     private func approach(_ value: Double, _ target: Double, _ step: Double) -> Double {
         value < target ? min(target, value + step) : max(target, value - step)
-    }
-
-    /// Quick to rise, slower to fall, like a real meter.
-    private func follow(_ value: Double, _ target: Double, _ dt: Double) -> Double {
-        value + (target - value) * min(1, dt / (target > value ? 0.05 : 0.22))
     }
 }
 
@@ -203,12 +224,23 @@ enum AivaLightPreview {
         let p = aivaSmooth(arrive, arrive + 0.7, c) * (1 - aivaSmooth(out, gone, c))
         let think = aivaSmooth(Self.think - 0.25, Self.think + 0.35, c) * (1 - aivaSmooth(speak - 0.25, speak + 0.35, c))
         let speak = aivaSmooth(Self.speak - 0.25, Self.speak + 0.35, c)
-        let micOn = 1 - aivaSmooth(Self.think - 0.4, Self.think, c)
-        let voiceOn = aivaSmooth(Self.speak + 0.2, Self.speak + 0.5, c) * (1 - aivaSmooth(out - 0.3, out, c))
+        let (mic, voice) = voices(at: c)
+        // Reduce Motion's slow level: the talking averaged over the last second.
+        var calm = 0.0
+        for k in 0..<10 {
+            let earlier = voices(at: c - Double(k) * 0.1)
+            calm += (earlier.mic + earlier.voice) / 10
+        }
         return AivaLightMoment(
             p: p, listen: min(1, max(0, 1 - think - speak)), think: think, speak: speak,
-            mic: level(c, seed: 1.7) * micOn, voice: level(c * 0.92, seed: 7.3) * voiceOn,
-            leaving: aivaSmooth(out, gone, c))
+            mic: mic, voice: voice, calm: calm, leaving: aivaSmooth(out, gone, c))
+    }
+
+    /// Made-up voices: yours until she thinks, hers once she speaks.
+    private static func voices(at c: Double) -> (mic: Double, voice: Double) {
+        let micOn = 1 - aivaSmooth(think - 0.4, think, c)
+        let voiceOn = aivaSmooth(speak + 0.2, speak + 0.5, c) * (1 - aivaSmooth(out - 0.3, out, c))
+        return (level(c, seed: 1.7) * micOn, level(c * 0.92, seed: 7.3) * voiceOn)
     }
 
     /// Someone talking: syllables in phrases, with pauses. The same t always
@@ -253,7 +285,7 @@ final class AivaLight {
 
     private var machine = AivaLightMachine()
     private var mix = AivaLightMix()
-    private var mic = 0.0
+    private(set) var mic = 0.0
     private var previewStart: Date?
     private var window: AivaLightWindow?
     private var shownAt: Date?
@@ -273,7 +305,12 @@ final class AivaLight {
         changed(from: before, off: event == .off)
     }
 
-    func micLevel(_ level: Double) { mic = level }
+    /// Your live mic level while she listens. Ignored unless the light is
+    /// listening on screen.
+    func micLevel(_ level: Double) {
+        guard machine.phase == .listening, window?.isShowing == true else { return }
+        mic = level
+    }
 
     /// Her sentence is about to play. Returns how long to hold its first word:
     /// the lead-in when she speaks up on her own, so the light is there first.
@@ -294,7 +331,9 @@ final class AivaLight {
 
     /// The settings changed: with either switch off, it goes at once.
     func settingsChanged() {
-        if !allowed { handle(.off) }
+        guard !allowed else { return }
+        handle(.off)
+        AivaLink.shared.speaker.stopMeasuring()     // nothing shows her level now
     }
 
     /// Settings → Preview: one run through where it's set to sit.
@@ -353,4 +392,11 @@ struct AivaLightFrame: Equatable {
     var t: Double
     var spin: Double
     var still: Bool
+
+    /// What a frame held still by Reduce Motion shows, to the nearest step
+    /// anyone could see: frames that match needn't be drawn again.
+    var stillLook: [Double] {
+        let m = moment
+        return [m.p, m.listen, m.think, m.speak, m.calm, m.leaving].map { ($0 * 512).rounded() }
+    }
 }

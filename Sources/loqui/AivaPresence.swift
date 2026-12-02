@@ -180,6 +180,30 @@ enum AivaSystem {
         return (muted != 0, volume.map { Double($0) })
     }
 
+    /// How long sound takes from an app to the default output's speakers,
+    /// as the device reports it: long for Bluetooth headphones, short for
+    /// the built-in speakers. 0 when it can't be read.
+    static func outputLatency() -> TimeInterval {
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        guard let device = read(system, address(kAudioHardwarePropertyDefaultOutputDevice), AudioDeviceID(0)),
+              device != 0,
+              let rate = read(device, address(kAudioDevicePropertyNominalSampleRate), Float64(0)), rate > 0
+        else { return 0 }
+        let out = kAudioDevicePropertyScopeOutput
+        var frames = [kAudioDevicePropertyLatency, kAudioDevicePropertySafetyOffset, kAudioDevicePropertyBufferFrameSize]
+            .reduce(0) { $0 + Double(read(device, address($1, out), UInt32(0)) ?? 0) }
+        // The first output stream's own delay.
+        var streams = address(kAudioDevicePropertyStreams, out)
+        var size: UInt32 = 0
+        if AudioObjectGetPropertyDataSize(device, &streams, 0, nil, &size) == noErr, size >= UInt32(MemoryLayout<AudioStreamID>.size) {
+            var ids = [AudioStreamID](repeating: 0, count: Int(size) / MemoryLayout<AudioStreamID>.size)
+            if AudioObjectGetPropertyData(device, &streams, 0, nil, &size, &ids) == noErr {
+                frames += Double(read(ids[0], address(kAudioStreamPropertyLatency), UInt32(0)) ?? 0)
+            }
+        }
+        return min(0.5, frames / rate)
+    }
+
     /// Whether any app other than Loqui has a microphone open. Core Audio
     /// reports each process's input use without a permission prompt.
     static func otherAppUsingMicrophone() -> Bool {

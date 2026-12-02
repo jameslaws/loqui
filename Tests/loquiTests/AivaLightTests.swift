@@ -226,17 +226,25 @@ struct AivaLightTests {
         #expect(AivaLightPreview.moment(at: 0).p == 0)
     }
 
-    @Test("ORB-09: Reduce Motion holds it still")
+    @Test("ORB-09: Reduce Motion holds it still, with only a gentle swell")
     func reduceMotion() {
         let calm = AivaLightMoment(p: 1, listen: 1, mic: 0)
         let loud = AivaLightMoment(p: 1, listen: 1, mic: 0.9)
         let a = Drawn(AivaLightFrame(moment: calm, t: 1, spin: 0.3, still: true), dark: true)
         let b = Drawn(AivaLightFrame(moment: loud, t: 7, spin: 4, still: true), dark: true)
-        #expect(a.pixels == b.pixels)                       // no movement, whatever the time or voice
+        #expect(a.pixels == b.pixels)                       // no movement or pulsing, whatever the time or voice
         let moving = Drawn(AivaLightFrame(moment: calm, t: 7, spin: 4, still: false), dark: true)
         #expect(moving.pixels != a.pixels)                  // (without it, it moves)
         let speaking = Drawn(AivaLightFrame(moment: AivaLightMoment(p: 1, listen: 0, speak: 1), t: 7, spin: 4, still: true), dark: true)
-        #expect(speaking.g > speaking.r && a.r > a.g)       // only the colour changes
+        #expect(speaking.g > speaking.r && a.r > a.g)       // the colour changes
+
+        // The slow level swells it a little, never more than an eighth.
+        let swollen = Drawn(AivaLightFrame(moment: AivaLightMoment(p: 1, listen: 1, calm: 1), t: 1, spin: 0.3, still: true), dark: true)
+        #expect(swollen.spread > a.spread * 1.04 && swollen.spread < a.spread * 1.13)
+        // That level moves slowly: a burst of talk barely starts it.
+        var mix = AivaLightMix()
+        let burst = run(&mix, .listening, seconds: 0.2, mic: 1)
+        #expect(burst.mic > 0.9 && burst.calm < 0.35)
     }
 
     @Test("ORB-10: Visible in recordings and shares")
@@ -260,6 +268,131 @@ struct AivaLightTests {
         #expect(!window.isShowing && !window.panel.isVisible)
     }
 
+    @Test("SOUND-01: It swells with a voice at once and settles slowly")
+    func followsTheSound() {
+        // Your voice: quiet, a word, then quiet again, at 60 frames a second.
+        var mix = AivaLightMix()
+        let silent = run(&mix, .listening, seconds: 1, mic: 0)
+        let word = run(&mix, .listening, seconds: 0.12, mic: 0.9)
+        #expect(silent.mic < 0.01)
+        #expect(word.mic > 0.8)                             // most of the way within an eighth of a second
+        let justAfter = run(&mix, .listening, seconds: 0.15, mic: 0)
+        #expect(justAfter.mic > 0.5)                        // settles slowly, so it breathes between words
+        let settled = run(&mix, .listening, seconds: 2, mic: 0)
+        #expect(settled.mic < 0.02)
+
+        // A level that jitters frame to frame comes out steady.
+        var jitter = AivaLightMix()
+        var seen: [Double] = []
+        for i in 0..<120 { seen.append(jitter.step(1.0 / 60, phase: .listening, mic: i % 2 == 0 ? 0.4 : 0.8, voice: 0).mic) }
+        let late = seen.suffix(30)
+        #expect(late.max()! - late.min()! < 0.15)
+
+        // Her voice pulses with each syllable: up within a few frames, mostly down between them.
+        var speaking = AivaLightMix()
+        _ = run(&speaking, .speaking, seconds: 1)
+        let syllable = run(&speaking, .speaking, seconds: 0.1, voice: 1)
+        let gap = run(&speaking, .speaking, seconds: 0.12, voice: 0)
+        #expect(syllable.voice > 0.9 && gap.voice < 0.5)
+
+        // Silence looks quieter than talking: smaller and dimmer.
+        let quiet = Drawn(AivaLightMoment(p: 1, listen: 1, mic: 0), dark: true)
+        let loud = Drawn(AivaLightMoment(p: 1, listen: 1, mic: 0.9), dark: true)
+        #expect(loud.spread > quiet.spread * 1.15)
+        #expect(loud.alpha > quiet.alpha * 1.3)
+    }
+
+    @Test("SOUND-02: Two and a half times the size, fully on screen")
+    func bigger() {
+        #expect(AivaFireflies.side == 650 && AivaFireflies.radius == 85)   // the plan's 260 and 34, times 2.5
+        // A MacBook screen with its Dock and menu bar, and a very short one.
+        let laptop = NSRect(x: 0, y: 70, width: 1512, height: 982 - 70 - 33)
+        let short = NSRect(x: 0, y: 0, width: 800, height: 400)
+        for visible in [laptop, short] {
+            for place in AivaLightPlace.allCases {
+                let f = place.frame(side: AivaFireflies.side, reach: AivaFireflies.reach, visible: visible)
+                #expect(f.width == 650 && f.midX == visible.midX)
+                #expect(f.midY - AivaFireflies.reach >= visible.minY && f.midY + AivaFireflies.reach <= visible.maxY,
+                        "\(place) on \(visible)")
+            }
+        }
+        // Drawn at its loudest, it stays within that reach.
+        let loudest = Drawn(AivaLightMoment(p: 1, listen: 0, speak: 1, voice: 1), dark: true)
+        #expect(loudest.spread < Double(AivaFireflies.reach))
+    }
+
+    @Test("SOUND-03: Hidden, it takes no levels")
+    func noLevelsWhileHidden() {
+        let light = AivaLight()
+        #expect(light.phase == .gone)
+        light.micLevel(0.8)
+        #expect(light.mic == 0)
+    }
+
+    @Test("SOUND-04: Her pulse follows the sound as it plays, at any loudness")
+    func herVoiceLevels() throws {
+        // Half a second each of silence, a loud tone and one 20 dB quieter,
+        // as the server's quieter voice today and 16 dB louder after its change.
+        func sentence(gain: Double) -> Data {
+            let rate = 16_000
+            let parts: [Double] = [0, 0.5, 0.05].map { $0 * gain }
+            var samples: [Int16] = []
+            for amp in parts {
+                for i in 0..<rate / 2 {
+                    let phase = Double(i) * 2 * Double.pi * 220 / Double(rate)
+                    samples.append(Int16(amp * 32_767 * sin(phase)))
+                }
+            }
+            return wav(samples, rate: rate)
+        }
+        let quietServer = try #require(AivaVoiceLevels(audio: sentence(gain: 0.158), format: "wav"))   // -16 dB
+        let loudServer = try #require(AivaVoiceLevels(audio: sentence(gain: 1), format: "wav"))
+        #expect(quietServer.levels.count == 75)            // one every 20 ms
+        for (a, b) in zip(quietServer.levels, loudServer.levels) { #expect(abs(a - b) < 0.02) }
+
+        // Silent, then loud, then quieter, at the moment each is playing; nothing before or after.
+        let levels = loudServer
+        #expect(levels.level(at: 0.25) == 0)
+        #expect(levels.level(at: 0.75) > 0.95)
+        let softer = levels.level(at: 1.25)
+        #expect(softer > 0.1 && softer < 0.3)
+        #expect(levels.level(at: -0.1) == 0 && levels.level(at: 2) == 0)
+        #expect(AivaVoiceLevels(audio: Data([1, 2, 3]), format: "aac") == nil)
+    }
+
+    @Test("SOUND-05: Her voice is measured only while her light can show it")
+    func measuringStops() {
+        let tone = wav((0..<8_000).map { Int16(8_000 * sin(Double($0) * 0.0864)) }, rate: 16_000)
+        func sentence(_ id: String) -> AivaSpeech {
+            AivaSpeech(id: id, index: 0, last: true, text: "Hi.", format: "wav", audio: tone)
+        }
+        // The light is off: nothing is measured.
+        let speaker = AivaSpeaker()
+        speaker.startPlaying = { _, _ in true }
+        speaker.enqueue(sentence("a"))
+        #expect(!speaker.measuringSentence)
+        speaker.interrupt()
+
+        // The sentence can't start playing: its measuring stops with it.
+        let failing = AivaSpeaker()
+        failing.wantsLevel = { true }
+        failing.startPlaying = { _, _ in false }
+        failing.enqueue(sentence("b"))
+        #expect(!failing.measuringSentence)
+
+        // Show Aiva on screen turned off while she speaks: it stops at once.
+        let shared = AivaLink.shared.speaker
+        let (wanted, start) = (shared.wantsLevel, shared.startPlaying)
+        defer { shared.interrupt(); shared.wantsLevel = wanted; shared.startPlaying = start }
+        shared.wantsLevel = { true }
+        shared.startPlaying = { _, _ in true }
+        shared.enqueue(sentence("c"))
+        #expect(shared.measuringSentence)
+        #expect(!AivaLight.shared.allowed)
+        AivaLight.shared.settingsChanged()
+        #expect(!shared.measuringSentence)
+    }
+
     @Test("ORB-12: Over full-screen apps, on the screen in use")
     func everySpaceEveryScreen() {
         let behaviour = AivaLightWindow { _ in nil }.panel.collectionBehavior
@@ -267,11 +400,12 @@ struct AivaLightTests {
         // A second display to the right of the laptop, its Dock 70 points tall.
         let external = NSRect(x: 1512, y: 0, width: 2560, height: 1440 - 70 - 25)
             .offsetBy(dx: 0, dy: 70)
-        let low = AivaLightPlace.aboveDock.frame(side: 260, visible: external)
-        let high = AivaLightPlace.underMenuBar.frame(side: 260, visible: external)
+        let side = AivaFireflies.side, reach = AivaFireflies.reach
+        let low = AivaLightPlace.aboveDock.frame(side: side, reach: reach, visible: external)
+        let high = AivaLightPlace.underMenuBar.frame(side: side, reach: reach, visible: external)
         #expect(low.midX == external.midX && high.midX == external.midX)
-        #expect(low.midY == external.minY + 82)             // just above the Dock
-        #expect(high.midY == external.maxY - 70)            // just under the menu bar
+        #expect(low.midY - reach == external.minY + 12)     // its edge just above the Dock
+        #expect(high.midY + reach == external.maxY - 12)    // just under the menu bar
     }
 }
 
@@ -299,12 +433,27 @@ struct AivaTurnLinkTests {
     }
 }
 
+/// 16-bit mono samples as a WAV file.
+private func wav(_ samples: [Int16], rate: Int) -> Data {
+    var data = Data()
+    func put<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
+    let bytes = samples.count * 2
+    data.append(contentsOf: Array("RIFF".utf8)); put(UInt32(36 + bytes)); data.append(contentsOf: Array("WAVEfmt ".utf8))
+    put(UInt32(16)); put(UInt16(1)); put(UInt16(1)); put(UInt32(rate)); put(UInt32(rate * 2)); put(UInt16(2)); put(UInt16(16))
+    data.append(contentsOf: Array("data".utf8)); put(UInt32(bytes))
+    for sample in samples { put(sample) }
+    return data
+}
+
 /// One frame drawn into a bitmap, as on screen: its pixels and how much of
 /// each colour it shows.
 @MainActor
 private struct Drawn {
     let pixels: [UInt8]
     var r = 0.0, g = 0.0, b = 0.0, alpha = 0.0
+    /// How far out from the middle the light reaches, in points: where the
+    /// brightest-lit 95% of it ends.
+    var spread = 0.0
 
     init(_ moment: AivaLightMoment, dark: Bool) {
         self.init(AivaLightFrame(moment: moment, t: 2, spin: 1, still: false), dark: dark)
@@ -320,8 +469,20 @@ private struct Drawn {
         AivaFireflies.draw(ctx, center: CGPoint(x: side / 2, y: side / 2), frame: frame, dark: dark)
         let data = ctx.data!.bindMemory(to: UInt8.self, capacity: side * side * 4)
         pixels = Array(UnsafeBufferPointer(start: data, count: side * side * 4))
+        var lit: [(distance: Double, alpha: Double)] = []
         for i in stride(from: 0, to: pixels.count, by: 4) {
             r += Double(pixels[i]); g += Double(pixels[i + 1]); b += Double(pixels[i + 2]); alpha += Double(pixels[i + 3])
+            if pixels[i + 3] > 24 {
+                let x = Double((i / 4) % side) - Double(side) / 2, y = Double((i / 4) / side) - Double(side) / 2
+                lit.append(((x * x + y * y).squareRoot(), Double(pixels[i + 3])))
+            }
+        }
+        lit.sort { $0.distance < $1.distance }
+        let total = lit.reduce(0) { $0 + $1.alpha }
+        var sum = 0.0
+        for point in lit {
+            sum += point.alpha
+            if sum >= total * 0.95 { spread = point.distance; break }
         }
     }
 }
