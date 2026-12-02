@@ -1,6 +1,5 @@
+import Accelerate
 import AppKit
-import AudioToolbox
-import AVFoundation
 import UniformTypeIdentifiers
 
 // MARK: - Her voice, sentence by sentence
@@ -24,6 +23,9 @@ struct AivaSpeechQueue {
     /// Nothing playing, nothing waiting, and no reply still coming: she has
     /// finished. A gap between a streamed reply's sentences isn't quiet.
     var isQuiet: Bool { playing == nil && waiting.isEmpty && started.isEmpty }
+
+    /// Whether sentences for reply `id` will still play.
+    func accepts(_ id: String) -> Bool { !closed.contains(id) }
 
     mutating func enqueue(_ speech: AivaSpeech) -> [Effect] {
         guard !closed.contains(speech.id) else { return [] }
@@ -94,9 +96,11 @@ struct AivaSpeechQueue {
     }
 }
 
-/// Plays her sentences through the Mac's speakers.
+/// Plays her sentences through the Mac's speakers, louder than the server
+/// sends them (`AivaVoiceChain`). Each sentence is decoded and made louder
+/// off the main thread as it arrives, so the next is ready when one ends.
 @MainActor
-final class AivaSpeaker: NSObject, AVAudioPlayerDelegate {
+final class AivaSpeaker {
     var onDone: (String, Bool, String?) -> Void = { _, _, _ in }
     /// A sentence is about to play; returns how long to hold it first.
     var onSentence: (AivaSpeech) -> TimeInterval = { _ in 0 }
@@ -105,114 +109,139 @@ final class AivaSpeaker: NSObject, AVAudioPlayerDelegate {
     /// Whether anything shows her level (her light); without it, her audio
     /// isn't measured at all.
     var wantsLevel: () -> Bool = { false }
-    /// Starts a sentence playing, after `hold` seconds; false when it can't.
-    var startPlaying: (AVAudioPlayer, TimeInterval) -> Bool = { player, hold in
-        hold > 0 ? player.play(atTime: player.deviceCurrentTime + hold) : player.play()
-    }
+    /// Where she sounds. It runs only while she speaks.
+    var output: AivaVoiceOutput = AivaVoiceEngine()
+    /// Turns the rest of the Mac down under her, from her first sentence
+    /// until she has finished.
+    var ducker: AivaDucking = AivaDucker()
+    /// How long the output stays ready between sentences of a reply still
+    /// coming, before it lets go of the speakers.
+    static let pause: Duration = .seconds(2)
+
+    private struct Key: Hashable { let id: String, index: Int }
 
     private var queue = AivaSpeechQueue()
-    private var player: AVAudioPlayer?
-    /// The sentence playing now, as levels read from its audio, and how long
-    /// the sound takes from the player to the speakers.
+    /// Sentences on their way to playing, decoding and being made louder.
+    private var sounds: [Key: Task<AivaVoiceSound?, Never>] = [:]
+    /// Bumps whenever the sentence playing changes, so late work for an
+    /// earlier one stands down.
+    private var turn = 0
+    /// The sentence playing now waits here for its sound to be ready.
+    private(set) var starting: Task<Void, Never>?
+    private var closing: Task<Void, Never>?
+    /// The sentence playing now, as levels read from the louder sound you hear.
     private var levels: AivaVoiceLevels?
-    private var measuring: Task<Void, Never>?
-    /// Her level is being read, or has been, for the sentence playing now.
-    var measuringSentence: Bool { measuring != nil }
-    private var outputDelay: TimeInterval = 0
+    /// Her level is being read for the sentence playing now.
+    var measuringSentence: Bool { levels != nil }
 
-    func enqueue(_ speech: AivaSpeech) { apply(queue.enqueue(speech)) }
+    func enqueue(_ speech: AivaSpeech) {
+        if !speech.audio.isEmpty, queue.accepts(speech.id) {
+            let (audio, format) = (speech.audio, speech.format)
+            sounds[Key(id: speech.id, index: speech.index)]?.cancel()
+            sounds[Key(id: speech.id, index: speech.index)] = Task.detached(priority: .userInitiated) {
+                AivaVoiceSound(audio: audio, format: format)
+            }
+        }
+        apply(queue.enqueue(speech))
+    }
+
     func stop(id: String) { apply(queue.stop(id: id)) }
     func interrupt() { apply(queue.interrupt()) }
 
     /// How loud she is at the moment you hear, 0…1, for her light. Read
-    /// from the sentence's own audio at the point the speakers are playing.
+    /// from the louder sound itself at the point the speakers are playing.
     func level() -> Double {
-        guard let player, player.isPlaying, let levels else { return 0 }
-        return levels.level(at: player.currentTime - outputDelay)
+        guard let levels, let heard = output.heard else { return 0 }
+        return levels.level(at: heard)
+    }
+
+    /// The sentence ended or was stopped, or her light was turned off: drop
+    /// its levels.
+    func stopMeasuring() {
+        levels = nil
     }
 
     private func apply(_ effects: [AivaSpeechQueue.Effect]) {
-        // A reply closing with nothing left to say means she has finished.
-        defer { if queue.isQuiet, effects.contains(where: { if case .done = $0 { true } else { false } }) { onQuiet() } }
         for effect in effects {
             switch effect {
             case .play(let speech): play(speech)
-            case .halt: player?.stop(); player = nil; stopMeasuring()
+            case .halt: halt()
             case .done(let id, let ok, let error):
+                for (key, task) in sounds where key.id == id { task.cancel(); sounds[key] = nil }
                 voiceKeyLog("Aiva: done \(id) ok:\(ok)")
                 onDone(id, ok, error)
+            }
+        }
+        if queue.isQuiet {
+            // Nothing left to say: let go of the speakers now.
+            closing?.cancel(); closing = nil
+            output.close()
+            ducker.release()
+            // A reply closing with nothing left to say means she has finished.
+            if effects.contains(where: { if case .done = $0 { true } else { false } }) { onQuiet() }
+        } else if queue.playing == nil, closing == nil {
+            // Waiting on the server for her next sentence.
+            closing = Task { [weak self] in
+                try? await Task.sleep(for: Self.pause)
+                guard let self, !Task.isCancelled, self.queue.playing == nil else { return }
+                self.closing = nil
+                self.output.close()
+                self.ducker.release()
             }
         }
     }
 
     private func play(_ speech: AivaSpeech) {
-        let hint: String? = switch speech.format {
-        case "aac": "public.aac-audio"        // ADTS, as the server's TTS sends it
-        case "mp3": AVFileType.mp3.rawValue
-        case "wav": AVFileType.wav.rawValue
-        default: nil
+        closing?.cancel(); closing = nil
+        halt()
+        let key = Key(id: speech.id, index: speech.index)
+        let (audio, format) = (speech.audio, speech.format)
+        let sound = sounds.removeValue(forKey: key)
+            ?? Task.detached(priority: .userInitiated) { AivaVoiceSound(audio: audio, format: format) }
+        let mine = turn
+        starting = Task { [weak self] in
+            let ready = await sound.value
+            guard let self, self.turn == mine, !Task.isCancelled else { return }
+            self.starting = nil
+            self.start(speech, ready)
         }
-        guard let next = try? AVAudioPlayer(data: speech.audio, fileTypeHint: hint) else {
+    }
+
+    private func start(_ speech: AivaSpeech, _ sound: AivaVoiceSound?) {
+        guard let sound else {
             voiceKeyLog("Aiva: couldn't read sentence \(speech.index) (\(speech.format))")
-            player = nil
             apply(queue.finished(ok: false, error: "couldn't read the audio"))
             return
         }
-        next.delegate = self
-        player = next
-        stopMeasuring()
-        if wantsLevel() {
-            outputDelay = AivaSystem.outputLatency()
-            // Read her loudness off the main thread; it's ready a few
-            // milliseconds into the sentence.
-            let audio = speech.audio, format = speech.format
-            measuring = Task.detached(priority: .userInitiated) {
-                let read = AivaVoiceLevels(audio: audio, format: format)
-                await MainActor.run { [weak self] in
-                    if let self, self.player === next, !Task.isCancelled { self.levels = read }
-                }
-            }
-        }
+        if wantsLevel() { levels = AivaVoiceLevels(sound) }
         let hold = onSentence(speech)
-        if !startPlaying(next, hold) {
-            player = nil
-            stopMeasuring()
+        let mine = turn
+        let started = output.play(sound, after: hold) { [weak self] ok in
+            guard let self, self.turn == mine else { return }
+            self.levels = nil
+            self.apply(self.queue.finished(ok: ok, error: ok ? nil : "playback stopped"))
+        }
+        if started {
+            ducker.duck()
+        } else {
+            levels = nil
             apply(queue.finished(ok: false, error: "couldn't play the audio"))
         }
     }
 
-    /// The sentence ended or was stopped, or her light was turned off: drop
-    /// its levels and any reading still under way.
-    func stopMeasuring() {
-        measuring?.cancel()
-        measuring = nil
+    /// Silence the sentence playing now, or the one about to.
+    private func halt() {
+        turn += 1
+        starting?.cancel()
+        starting = nil
+        output.stop()
         levels = nil
-    }
-
-    nonisolated func audioPlayerDidFinishPlaying(_ finished: AVAudioPlayer, successfully flag: Bool) {
-        let id = ObjectIdentifier(finished)
-        Task { @MainActor in
-            guard let player = self.player, ObjectIdentifier(player) == id else { return }
-            self.player = nil
-            self.stopMeasuring()
-            self.apply(self.queue.finished(ok: flag, error: flag ? nil : "playback stopped"))
-        }
-    }
-
-    nonisolated func audioPlayerDecodeErrorDidOccur(_ failed: AVAudioPlayer, error: Error?) {
-        let id = ObjectIdentifier(failed)
-        Task { @MainActor in
-            guard let player = self.player, ObjectIdentifier(player) == id else { return }
-            self.player = nil
-            self.stopMeasuring()
-            self.apply(self.queue.finished(ok: false, error: "couldn't decode the audio"))
-        }
     }
 }
 
-/// How loud her voice is through one sentence, every 20 ms, read once from
-/// its audio. Each sentence is judged against its own loud parts, so she
-/// pulses the same whether the server sends her voice quiet or loud.
+/// How loud her voice is through one sentence, every 20 ms, read from the
+/// louder sound that plays. Each sentence is judged against its own loud
+/// parts, so the light pulses with her words at any volume.
 struct AivaVoiceLevels: Equatable, Sendable {
     static let step: TimeInterval = 0.02
     /// The span from silence to her loud parts, in decibels.
@@ -229,11 +258,21 @@ struct AivaVoiceLevels: Equatable, Sendable {
         levels = db.map { min(1, max(0, ($0 - (loud - Self.range)) / Self.range)) }
     }
 
-    /// Decodes the sentence's audio; nil when it can't be read.
-    init?(audio: Data, format: String) {
-        guard let db = Self.loudness(audio, hint: Self.fileType(format)) else { return nil }
+    /// From the samples, mixed to one channel.
+    init(rate: Double, channels: [[Float]]) {
+        let count = channels.first?.count ?? 0
+        var mono = [Float](repeating: 0, count: count)
+        for channel in channels { mono = vDSP.add(mono, channel) }
+        if channels.count > 1 { mono = vDSP.divide(mono, Float(channels.count)) }
+        let window = max(1, Int(rate * Self.step))
+        let db = stride(from: 0, to: count, by: window).map { start -> Double in
+            let part = mono[start..<min(count, start + window)]
+            return 10 * log10(max(Double(vDSP.meanSquare(part)), 1e-10))
+        }
         self.init(loudness: db)
     }
+
+    init(_ sound: AivaVoiceSound) { self.init(rate: sound.rate, channels: sound.channels) }
 
     /// The level `time` seconds into the sentence; 0 before and after it.
     func level(at time: TimeInterval) -> Double {
@@ -243,81 +282,6 @@ struct AivaVoiceLevels: Equatable, Sendable {
         guard i < levels.count else { return 0 }
         let next = i + 1 < levels.count ? levels[i + 1] : levels[i]
         return levels[i] + (next - levels[i]) * (x - Double(i))
-    }
-
-    private static func fileType(_ format: String) -> AudioFileTypeID {
-        switch format {
-        case "aac": kAudioFileAAC_ADTSType
-        case "mp3": kAudioFileMP3Type
-        case "wav": kAudioFileWAVEType
-        default: 0
-        }
-    }
-
-    /// The audio, decoded in memory to one channel, as decibels per window.
-    private static func loudness(_ audio: Data, hint: AudioFileTypeID) -> [Double]? {
-        let source = Unmanaged.passRetained(AudioBytes(audio))
-        defer { source.release() }
-        var file: AudioFileID?
-        guard AudioFileOpenWithCallbacks(source.toOpaque(), { client, position, size, buffer, actual in
-            let bytes = Unmanaged<AudioBytes>.fromOpaque(client).takeUnretainedValue().data
-            let start = Int(position), count = max(0, min(Int(size), bytes.count - start))
-            if count > 0 {
-                let from = bytes.index(bytes.startIndex, offsetBy: start)
-                bytes.copyBytes(to: buffer.assumingMemoryBound(to: UInt8.self), from: from..<(from + count))
-            }
-            actual.pointee = UInt32(count)
-            return noErr
-        }, nil, { client in
-            Int64(Unmanaged<AudioBytes>.fromOpaque(client).takeUnretainedValue().data.count)
-        }, nil, hint, &file) == noErr, let file else { return nil }
-        defer { AudioFileClose(file) }
-        var ext: ExtAudioFileRef?
-        guard ExtAudioFileWrapAudioFileID(file, false, &ext) == noErr, let ext else { return nil }
-        defer { ExtAudioFileDispose(ext) }
-
-        var given = AudioStreamBasicDescription()
-        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        guard ExtAudioFileGetProperty(ext, kExtAudioFileProperty_FileDataFormat, &size, &given) == noErr,
-              given.mSampleRate > 0 else { return nil }
-        var mono = AudioStreamBasicDescription(
-            mSampleRate: given.mSampleRate, mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
-            mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4,
-            mChannelsPerFrame: 1, mBitsPerChannel: 32, mReserved: 0)
-        guard ExtAudioFileSetProperty(ext, kExtAudioFileProperty_ClientDataFormat,
-                                      UInt32(MemoryLayout<AudioStreamBasicDescription>.size), &mono) == noErr
-        else { return nil }
-
-        let window = max(1, Int(given.mSampleRate * step))
-        var db: [Double] = []
-        var sum = 0.0, filled = 0
-        var samples = [Float](repeating: 0, count: 4096)
-        while true {
-            var frames = UInt32(samples.count)
-            let status = samples.withUnsafeMutableBytes { raw -> OSStatus in
-                var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
-                    mNumberChannels: 1, mDataByteSize: UInt32(raw.count), mData: raw.baseAddress))
-                return ExtAudioFileRead(ext, &frames, &list)
-            }
-            guard status == noErr, !Task.isCancelled else { return nil }
-            if frames == 0 { break }
-            for sample in samples.prefix(Int(frames)) {
-                sum += Double(sample * sample)
-                filled += 1
-                if filled == window {
-                    db.append(10 * log10(max(sum / Double(window), 1e-10)))
-                    sum = 0; filled = 0
-                }
-            }
-        }
-        if filled > 0 { db.append(10 * log10(max(sum / Double(filled), 1e-10))) }
-        return db
-    }
-
-    private final class AudioBytes {
-        let data: Data
-        init(_ data: Data) { self.data = data }
     }
 }
 

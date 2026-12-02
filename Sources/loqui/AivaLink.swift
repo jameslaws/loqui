@@ -265,6 +265,8 @@ final class AivaLink: NSObject, ObservableObject {
         disconnect()
         guard settings.enabled else { status = .off; return }
         guard settings.isLinked, let server = settings.serverURL else { status = .notLinked; return }
+        // So the rest of the Mac can go quieter while she speaks.
+        AivaAudioCapture.askIfNeeded()
         retryDelay = 2
         connect(server)
     }

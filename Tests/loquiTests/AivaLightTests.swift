@@ -422,8 +422,12 @@ struct AivaLightTests {
             }
             return wav(samples, rate: rate)
         }
-        let quietServer = try #require(AivaVoiceLevels(audio: sentence(gain: 0.158), format: "wav"))   // -16 dB
-        let loudServer = try #require(AivaVoiceLevels(audio: sentence(gain: 1), format: "wav"))
+        func levels(_ audio: Data) throws -> AivaVoiceLevels {
+            let decoded = try #require(AivaAudioDecoder.decode(audio, format: "wav"))
+            return AivaVoiceLevels(rate: decoded.rate, channels: decoded.channels)
+        }
+        let quietServer = try levels(sentence(gain: 0.158))   // -16 dB
+        let loudServer = try levels(sentence(gain: 1))
         #expect(quietServer.levels.count == 75)            // one every 20 ms
         for (a, b) in zip(quietServer.levels, loudServer.levels) { #expect(abs(a - b) < 0.02) }
 
@@ -434,36 +438,41 @@ struct AivaLightTests {
         let softer = levels.level(at: 1.25)
         #expect(softer > 0.1 && softer < 0.3)
         #expect(levels.level(at: -0.1) == 0 && levels.level(at: 2) == 0)
-        #expect(AivaVoiceLevels(audio: Data([1, 2, 3]), format: "aac") == nil)
+        #expect(AivaAudioDecoder.decode(Data([1, 2, 3]), format: "aac") == nil)
     }
 
     @Test("SOUND-05: Her voice is measured only while her light can show it")
-    func measuringStops() {
+    func measuringStops() async {
         let tone = wav((0..<8_000).map { Int16(8_000 * sin(Double($0) * 0.0864)) }, rate: 16_000)
         func sentence(_ id: String) -> AivaSpeech {
             AivaSpeech(id: id, index: 0, last: true, text: "Hi.", format: "wav", audio: tone)
         }
         // The light is off: nothing is measured.
         let speaker = AivaSpeaker()
-        speaker.startPlaying = { _, _ in true }
+        speaker.output = FakeVoiceOutput()
         speaker.enqueue(sentence("a"))
+        await speaker.starting?.value
         #expect(!speaker.measuringSentence)
         speaker.interrupt()
 
         // The sentence can't start playing: its measuring stops with it.
         let failing = AivaSpeaker()
+        let refusing = FakeVoiceOutput()
+        refusing.refuses = true
+        failing.output = refusing
         failing.wantsLevel = { true }
-        failing.startPlaying = { _, _ in false }
         failing.enqueue(sentence("b"))
+        await failing.starting?.value
         #expect(!failing.measuringSentence)
 
         // Show Aiva on screen turned off while she speaks: it stops at once.
         let shared = AivaLink.shared.speaker
-        let (wanted, start) = (shared.wantsLevel, shared.startPlaying)
-        defer { shared.interrupt(); shared.wantsLevel = wanted; shared.startPlaying = start }
+        let (wanted, output) = (shared.wantsLevel, shared.output)
+        defer { shared.interrupt(); shared.wantsLevel = wanted; shared.output = output }
         shared.wantsLevel = { true }
-        shared.startPlaying = { _, _ in true }
+        shared.output = FakeVoiceOutput()
         shared.enqueue(sentence("c"))
+        await shared.starting?.value
         #expect(shared.measuringSentence)
         #expect(!AivaLight.shared.allowed)
         AivaLight.shared.settingsChanged()
@@ -511,17 +520,6 @@ struct AivaTurnLinkTests {
 }
 
 /// 16-bit mono samples as a WAV file.
-private func wav(_ samples: [Int16], rate: Int) -> Data {
-    var data = Data()
-    func put<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
-    let bytes = samples.count * 2
-    data.append(contentsOf: Array("RIFF".utf8)); put(UInt32(36 + bytes)); data.append(contentsOf: Array("WAVEfmt ".utf8))
-    put(UInt32(16)); put(UInt16(1)); put(UInt16(1)); put(UInt32(rate)); put(UInt32(rate * 2)); put(UInt16(2)); put(UInt16(16))
-    data.append(contentsOf: Array("data".utf8)); put(UInt32(bytes))
-    for sample in samples { put(sample) }
-    return data
-}
-
 /// One frame drawn into a bitmap, as on screen: its pixels and how much of
 /// each colour it shows.
 @MainActor
