@@ -90,8 +90,10 @@ enum AivaFireflies {
         let lvl = f.still ? 0 : m.mic * m.listen + m.voice * m.speak
         let leaving = f.still ? 0 : m.leaving
         let gather = f.still ? 1 : aivaSmooth(0, 1, p)
-        // It swells with the voice it hears or speaks: a third bigger at its loudest.
-        let swell = f.still ? 1 + 0.12 * m.calm * (m.listen + m.speak) : 1 + 0.32 * lvl
+        // It swells with the voice it speaks, a third bigger at its loudest,
+        // and further with yours, so each syllable you say visibly pushes it.
+        let swell = f.still ? 1 + 0.12 * m.calm * (m.listen + m.speak)
+            : 1 + 0.32 * m.voice * m.speak + 0.6 * m.mic * m.listen
         // Silence is dimmer than talking while it listens or speaks; thinking keeps its light.
         let bright = 0.75 + 0.45 * lvl - 0.15 * (m.listen + m.speak) * (1 - lvl)
 

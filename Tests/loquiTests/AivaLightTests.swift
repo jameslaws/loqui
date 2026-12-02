@@ -273,9 +273,11 @@ struct AivaLightTests {
         // Your voice: quiet, a word, then quiet again, at 60 frames a second.
         var mix = AivaLightMix()
         let silent = run(&mix, .listening, seconds: 1, mic: 0)
-        let word = run(&mix, .listening, seconds: 0.12, mic: 0.9)
+        let attack = run(&mix, .listening, seconds: 0.05, mic: 0.9)
+        #expect(attack.mic > 0.75)                          // a syllable pushes it within 50 ms (it took 0.12 s before)
+        let word = run(&mix, .listening, seconds: 0.07, mic: 0.9)
         #expect(silent.mic < 0.01)
-        #expect(word.mic > 0.8)                             // most of the way within an eighth of a second
+        #expect(word.mic > 0.85)
         let justAfter = run(&mix, .listening, seconds: 0.15, mic: 0)
         #expect(justAfter.mic > 0.5)                        // settles slowly, so it breathes between words
         let settled = run(&mix, .listening, seconds: 2, mic: 0)
@@ -316,17 +318,92 @@ struct AivaLightTests {
                         "\(place) on \(visible)")
             }
         }
-        // Drawn at its loudest, it stays within that reach.
+        // Drawn at its loudest, speaking or listening, it stays within that reach.
         let loudest = Drawn(AivaLightMoment(p: 1, listen: 0, speak: 1, voice: 1), dark: true)
         #expect(loudest.spread < Double(AivaFireflies.reach))
+        let loudestListening = Drawn(AivaLightMoment(p: 1, listen: 1, mic: 1), dark: true)
+        #expect(loudestListening.spread < Double(AivaFireflies.reach))
     }
 
     @Test("SOUND-03: Hidden, it takes no levels")
     func noLevelsWhileHidden() {
         let light = AivaLight()
         #expect(light.phase == .gone)
-        light.micLevel(0.8)
+        #expect(!light.hearing)                 // so the mic's loudness isn't even measured
+        light.micLoudness(-20, seconds: 0.02)
         #expect(light.mic == 0)
+    }
+
+    /// A mic heard in 1024-sample buffers at 48 kHz: the room, at `room`
+    /// decibels with its small flutter, and from `talkFrom` seconds on you
+    /// talking, your loud syllables at `voice` decibels, about four a second,
+    /// in phrases with short pauses. The same inputs always give the same sound.
+    private func heard(seconds: Double, room: Double, voice: Double, talkFrom: Double = .infinity) -> [Double] {
+        let buffer = 1024.0 / 48_000
+        return (0..<Int(seconds / buffer)).map { i in
+            let t = Double(i) * buffer
+            let noise = room + 3 * (AivaNoise.value(t * 40) - 0.5)
+            guard t >= talkFrom else { return noise }
+            let phrase = (t - talkFrom).truncatingRemainder(dividingBy: 2.5) < 2 ? 1.0 : 0
+            let syllable = max(0, sin(t * .pi * 2 * 4.2))
+            let shape = phrase * syllable * (0.75 + 0.25 * AivaNoise.value(t * 3))
+            guard shape > 0.02 else { return noise }
+            // In decibels: from the room up to your loud syllables.
+            return max(noise, voice + 20 * log10(shape))
+        }
+    }
+
+    /// What the light shows for that mic, buffer by buffer: its swell from 0 to 1.
+    private func swells(_ db: [Double]) -> [Double] {
+        var gain = AivaMicGain(), mix = AivaLightMix()
+        let buffer = 1024.0 / 48_000
+        return db.map { mix.step(buffer, phase: .listening, mic: gain.level(db: $0, seconds: buffer), voice: 0).mic }
+    }
+
+    @Test("LISTEN-01: The same speech swells it alike at a quiet mic and a loud one")
+    func autoGain() {
+        // The same room and the same voice, heard 24 dB quieter by one mic.
+        let loud = swells(heard(seconds: 8, room: -58, voice: -18, talkFrom: 3))
+        let quiet = swells(heard(seconds: 8, room: -82, voice: -42, talkFrom: 3))
+        let talking = 4 * 47 ..< loud.count      // once a second of talk has set the range
+        for i in talking { #expect(abs(loud[i] - quiet[i]) < 0.05, "buffer \(i)") }
+        // His voice uses the whole range: syllables push it near full, and it
+        // breathes back between them.
+        for swell in [loud, quiet] {
+            let seen = Array(swell[talking])
+            #expect(seen.max()! > 0.85)
+            #expect(seen.min()! < 0.3)
+        }
+    }
+
+    @Test("LISTEN-02: Room noise alone stays low, before and after he talks")
+    func roomStaysLow() {
+        // Ten seconds of a noisy room, at a sensitive mic and a dull one.
+        for room in [-40.0, -75.0] {
+            let swell = swells(heard(seconds: 10, room: room, voice: room + 35))
+            #expect(swell.max()! < 0.1, "room at \(room) dB")
+        }
+        // A mic's silent or near-silent first buffers don't make the room look loud.
+        for first in [-100.0, -89] {
+            let start = swells(Array(repeating: first, count: 10) + heard(seconds: 5, room: -60, voice: -25))
+            #expect(start.max()! < 0.1, "first buffers at \(first) dB")
+        }
+        let blip = swells([-89] + heard(seconds: 5, room: -60, voice: -25))
+        #expect(blip.max()! < 0.1)
+        // Nor does a moment's dropout in a pause between his words, once his last word has settled.
+        let words = heard(seconds: 3, room: -60, voice: -25, talkFrom: 0.5)
+        let dropout = swells(words + Array(repeating: -85, count: 5) + heard(seconds: 3, room: -60, voice: -25))
+        #expect(dropout.suffix(2 * 46).max()! < 0.1)
+        // He talks for three seconds, then is quiet for eight: the light
+        // settles and stays low, however long the quiet.
+        let then = swells(heard(seconds: 4, room: -60, voice: -25, talkFrom: 1) + heard(seconds: 8, room: -60, voice: -25))
+        let quietAfter = then.suffix(7 * 47)
+        #expect(quietAfter.max()! < 0.1)
+        // And quiet looks clearly smaller and dimmer than his talking.
+        let still = Drawn(AivaLightMoment(p: 1, listen: 1, mic: 0.08), dark: true)
+        let talking = Drawn(AivaLightMoment(p: 1, listen: 1, mic: 0.85), dark: true)
+        #expect(talking.spread > still.spread * 1.3)
+        #expect(talking.alpha > still.alpha * 1.3)
     }
 
     @Test("SOUND-04: Her pulse follows the sound as it plays, at any loudness")

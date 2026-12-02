@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import Speech
 import SwiftUI
 
@@ -17,6 +18,11 @@ final class VoiceTranscriber: ObservableObject {
     /// Live mic amplitude 0…1 (RMS, fast attack / slow decay) — the HUD waveform
     /// pulses with YOUR speech while listening.
     @Published var level: Double = 0
+    /// Each mic buffer's loudness in decibels (0 is full scale) and how long
+    /// it lasted, as heard: Aiva's light scales it to your own voice. Sent
+    /// only while `wantsLoudness` says something shows it.
+    let loudness = PassthroughSubject<(db: Double, seconds: Double), Never>()
+    var wantsLoudness: () -> Bool = { false }
 
     private var smoothedLevel: Double = 0
     private var peak: Double = 0.02
@@ -213,9 +219,13 @@ final class VoiceTranscriber: ObservableObject {
         var sum: Float = 0
         for i in 0..<n { sum += data[i] * data[i] }
         let rms = n > 0 ? Double(sqrt(sum / Float(n))) : 0
+        let rate = buffer.format.sampleRate
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.lastBufferAt = Date()
+            if rate > 0, self.wantsLoudness() {
+                self.loudness.send((db: 20 * log10(max(rms, 1e-5)), seconds: Double(n) / rate))
+            }
             // AUTO-GAIN: normalize against the loudest thing heard recently,
             // so it tracks YOUR voice at YOUR mic level.
             self.peak = max(rms, self.peak * 0.995)
