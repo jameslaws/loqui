@@ -21,9 +21,8 @@ struct AivaSpeechQueue {
 
     mutating func enqueue(_ speech: AivaSpeech) -> [Effect] {
         guard !closed.contains(speech.id) else { return [] }
-        guard playing == nil else { waiting.append(speech); return [] }
-        playing = speech
-        return [.play(speech)]
+        waiting.append(speech)
+        return next()
     }
 
     /// The sentence playing now has ended.
@@ -67,10 +66,21 @@ struct AivaSpeechQueue {
     }
 
     private mutating func next() -> [Effect] {
-        guard playing == nil, !waiting.isEmpty else { return [] }
-        let speech = waiting.removeFirst()
-        playing = speech
-        return [.play(speech)]
+        guard playing == nil else { return [] }
+        var effects: [Effect] = []
+        while !waiting.isEmpty {
+            let speech = waiting.removeFirst()
+            guard !closed.contains(speech.id) else { continue }
+            // The server closes a streamed reply with an empty end marker.
+            // It reaches here only after the preceding audio has finished.
+            if speech.last && speech.audio.isEmpty {
+                effects += close(speech.id, ok: true, error: nil)
+                continue
+            }
+            playing = speech
+            return effects + [.play(speech)]
+        }
+        return effects
     }
 
     private mutating func close(_ id: String, ok: Bool, error: String?) -> [Effect] {
@@ -95,7 +105,9 @@ final class AivaSpeaker: NSObject, AVAudioPlayerDelegate {
             switch effect {
             case .play(let speech): play(speech)
             case .halt: player?.stop(); player = nil
-            case .done(let id, let ok, let error): onDone(id, ok, error)
+            case .done(let id, let ok, let error):
+                voiceKeyLog("Aiva: done \(id) ok:\(ok)")
+                onDone(id, ok, error)
             }
         }
     }

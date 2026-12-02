@@ -158,7 +158,7 @@ struct AivaLinkTests {
 
 struct AivaSpeechQueueTests {
     private func s(_ id: String, _ index: Int, last: Bool = false) -> AivaSpeech {
-        AivaSpeech(id: id, index: index, last: last, text: "", format: "aac", audio: Data())
+        AivaSpeech(id: id, index: index, last: last, text: "", format: "aac", audio: Data([1]))
     }
 
     @Test("SPEAK-07: her sentences play back to back as they arrive, then one done")
