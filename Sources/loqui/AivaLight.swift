@@ -226,7 +226,11 @@ enum AivaLightPreview {
         let speak = aivaSmooth(Self.speak - 0.25, Self.speak + 0.35, c)
         let (mic, voice) = voices(at: c)
         // Reduce Motion's slow level: the talking averaged over the last second.
-        let calm = (0..<10).map { voices(at: c - Double($0) * 0.1) }.reduce(0.0) { $0 + $1.mic + $1.voice } / 10
+        var calm = 0.0
+        for k in 0..<10 {
+            let earlier = voices(at: c - Double(k) * 0.1)
+            calm += (earlier.mic + earlier.voice) / 10
+        }
         return AivaLightMoment(
             p: p, listen: min(1, max(0, 1 - think - speak)), think: think, speak: speak,
             mic: mic, voice: voice, calm: calm, leaving: aivaSmooth(out, gone, c))
