@@ -106,7 +106,10 @@ there the text stays on the clipboard and the bubble says to press Ctrl+V.
 - Dictation stats — words, pace, time saved
 - Auto-update via [Sparkle](https://sparkle-project.org) on a Mac, and Tauri's signed updater on Windows
 - Optional, off by default, Mac only: **Talk to Aiva**, a second key (F1) that sends what you say to
-  an Aiva assistant server you run yourself instead of pasting it (see [Privacy](#privacy))
+  an Aiva assistant server you run yourself instead of pasting it (see [Privacy](#privacy)). It works
+  like the dictation key: tap to start and tap again to send, or hold and let go. While you speak, the
+  on-screen bar says where the words will go ("To Aiva" or "Typing"), and pressing the other key mid-way
+  stops without sending or typing anything: the words go on the clipboard
 
 ## Privacy
 
@@ -127,7 +130,9 @@ The privacy claim is specific, and you can check it against the source:
   one-time code, Loqui keeps one connection to that server and nowhere else:
   - it sends **only the words you say with the Aiva key** (F1 by default),
     transcribed on your Mac like any dictation; the sound never leaves the Mac,
-    and your normal dictation key never sends anything;
+    and your normal dictation key never sends anything. A recording is sent only
+    when the Aiva key started it and the Aiva key (or letting go of it) ended it;
+    end it with the dictation key and nothing is sent;
   - it reports **whether you're at the Mac**, so the assistant knows whether to
     speak out loud or stay quiet: awake, locked, screensaver, seconds since you
     last typed or moved the mouse, sound muted and volume, whether Zoom is in a
