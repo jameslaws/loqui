@@ -239,7 +239,7 @@ struct AivaLightTests {
         #expect(speaking.g > speaking.r && a.r > a.g)       // only the colour changes
     }
 
-    @Test("ORB-10: Hidden in a Zoom meeting or a Zencastr recording")
+    @Test("ORB-10: Hidden during Zoom and Zencastr")
     func hiddenOnAir() {
         #expect(AivaPresence(zoomMeeting: true).onAir)
         #expect(AivaPresence(zencastrTab: true, micInUse: true).onAir)
