@@ -142,7 +142,21 @@ The privacy claim is specific, and you can check it against the source:
     which macOS asks your permission for once per browser;
   - it **plays the assistant's spoken replies** and **opens web addresses and
     files the server names** (a file opens in its usual app; Loqui refuses to
-    open apps, scripts or installers this way).
+    open apps, scripts or installers by path);
+  - it **does a few things on this Mac when the server asks**: sets the output
+    volume or mutes it, opens an app by name (only an app found by its name in
+    `/Applications`, `/System/Applications` or `~/Applications`, never a path),
+    and runs one of your Shortcuts by its exact name through Apple's
+    `shortcuts` command, never a shell;
+  - if you have a **home helper** (a separate app that can reach your home), it
+    passes the server's home commands to that app over a local socket and
+    passes its answers back, unchanged. Loqui never talks to your home itself.
+    A helper is set up only by the file
+    `~/Library/Application Support/Loqui/home-helper.json`, which the helper's
+    installer writes: `{"bundle_id": "<the helper's bundle id>", "socket":
+    "<its socket path, absolute or starting with ~/>"}`. With no file there is
+    no home control. Loqui starts the helper hidden when it isn't running, and
+    only talks to a socket owned by you.
   Your Mac signs in with its own key, made in the Mac's Secure Enclave where
   there is one, so it can't be copied off the Mac. Turning the setting off closes
   the connection; Unlink deletes the key.

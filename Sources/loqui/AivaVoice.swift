@@ -338,7 +338,7 @@ enum AivaOpener {
 
     /// What `open` would open, or the one-line reason it won't.
     static func target(url: String?, path: String?, home: URL,
-                       fileManager: FileManager = .default) -> Result<Target, AivaOpenRefusal> {
+                       fileManager: FileManager = .default) -> Result<Target, AivaRefusal> {
         if let url {
             guard let parsed = URL(string: url), let scheme = parsed.scheme?.lowercased(),
                   scheme == "http" || scheme == "https", parsed.host != nil
@@ -403,7 +403,7 @@ enum AivaOpener {
     }
 }
 
-struct AivaOpenRefusal: Error, Equatable {
+struct AivaRefusal: Error, Equatable {
     let reason: String
     init(_ reason: String) { self.reason = reason }
 }
