@@ -30,6 +30,12 @@ enum AivaLinkCommand: Equatable {
     case speak(AivaSpeech)
     case stop(id: String)
     case open(id: String, url: String?, path: String?)
+    case openApp(id: String, name: String)
+    /// Volume or mute; a nil command is one this Loqui doesn't know.
+    case mac(id: String, AivaMacCommand?)
+    /// Relayed to the home helper exactly as sent, so the whole frame travels.
+    case home(id: String, frame: String)
+    case runShortcut(id: String, name: String)
     case turn(AivaTurn)
     case ping
 
@@ -51,7 +57,15 @@ enum AivaLinkCommand: Equatable {
             return id.map { .stop(id: $0) }
         case "open":
             guard let id else { return nil }
+            if let app = json["app"] as? String { return .openApp(id: id, name: app) }
             return .open(id: id, url: json["url"] as? String, path: json["path"] as? String)
+        case "mac":
+            return id.map { .mac(id: $0, AivaMacCommand.parse(json)) }
+        case "home":
+            return id.map { .home(id: $0, frame: text) }
+        case "run_shortcut":
+            guard let id else { return nil }
+            return .runShortcut(id: id, name: json["name"] as? String ?? "")
         case "speak":
             guard let id, let index = json["index"] as? Int,
                   let audio = (json["audio"] as? String).flatMap({ Data(base64Encoded: $0) })
@@ -70,14 +84,57 @@ enum AivaLinkCommand: Equatable {
 enum AivaLinkFrame {
     static func auth(_ token: String) -> [String: Any] { ["type": "auth", "token": token] }
 
-    static func hello(version: String) -> [String: Any] {
-        ["type": "hello", "device": "macbook", "app": "loqui", "version": version]
+    static func hello(version: String, can: [String]) -> [String: Any] {
+        ["type": "hello", "device": "macbook", "app": "loqui", "version": version, "can": can]
     }
 
-    static func done(id: String, ok: Bool, error: String?) -> [String: Any] {
+    /// What this Mac offers the server: `home` only with a home helper set up.
+    static func abilities(homeHelper: Bool) -> [String] {
+        (homeHelper ? ["home"] : []) + ["mac", "open_app", "run_shortcut"]
+    }
+
+    /// `result` is an object on success, or a code such as "not_found" with `ok` false.
+    static func done(id: String, ok: Bool, error: String?, result: Any? = nil) -> [String: Any] {
         var frame: [String: Any] = ["type": "done", "id": id, "ok": ok]
         if let error { frame["error"] = error }
+        if let result { frame["result"] = result }
         return frame
+    }
+
+    static func done(id: String, sound: Result<AivaSound, AivaRefusal>) -> [String: Any] {
+        switch sound {
+        case .success(let sound):
+            done(id: id, ok: true, error: nil,
+                 result: ["volume": (sound.volume * 100).rounded() / 100, "muted": sound.muted])
+        case .failure(let refusal):
+            done(id: id, ok: false, error: refusal.reason)
+        }
+    }
+
+    static func done(id: String, app: AivaAppOpener.Outcome) -> [String: Any] {
+        switch app {
+        case .opened(let name):
+            return done(id: id, ok: true, error: nil, result: ["app": name])
+        case .notFound(let said, let close):
+            var frame = done(id: id, ok: false, error: "There's no app called \(said) on this Mac.", result: "not_found")
+            frame["matches"] = close
+            return frame
+        case .failed(let reason):
+            return done(id: id, ok: false, error: reason, result: "failed")
+        }
+    }
+
+    static func done(id: String, shortcut: AivaShortcuts.Outcome) -> [String: Any] {
+        switch shortcut {
+        case .ran(let output):
+            var frame = done(id: id, ok: true, error: nil, result: "ran")
+            if let output { frame["output"] = output }
+            return frame
+        case .notFound(let error):
+            return done(id: id, ok: false, error: error, result: "not_found")
+        case .failed(let error):
+            return done(id: id, ok: false, error: error, result: "failed")
+        }
     }
 
     static let pong: [String: Any] = ["type": "pong"]
@@ -116,6 +173,7 @@ final class AivaLink: NSObject, ObservableObject {
     private var lastLoggedLoss: String?
     private var watchdog: Timer?
     private var sleepObservers: [NSObjectProtocol] = []
+    private var home: AivaHomeRelay?
 
     override private init() {
         super.init()
@@ -175,7 +233,11 @@ final class AivaLink: NSObject, ObservableObject {
         lastHeard = Date()
         send(AivaLinkFrame.auth(token))
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
-        send(AivaLinkFrame.hello(version: version))
+        // Read on every connect, so a helper installed since is picked up.
+        let helper = AivaHomeHelper.load().flatMap { $0.appURL == nil ? nil : $0 }
+        home = AivaHomeRelay(host: helper.map(AivaHomeSocketHost.init),
+                             answer: { [weak self] in self?.sendText($0) })
+        send(AivaLinkFrame.hello(version: version, can: AivaLinkFrame.abilities(homeHelper: helper != nil)))
         presence.start()   // reports at once, then on change and every 30 s
         startWatchdog(gen)
         receive(gen)
@@ -187,6 +249,8 @@ final class AivaLink: NSObject, ObservableObject {
         watchdog?.invalidate(); watchdog = nil
         presence.stop()
         speaker.interrupt()
+        home?.reset()
+        home = nil
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         session?.invalidateAndCancel()
@@ -223,6 +287,19 @@ final class AivaLink: NSObject, ObservableObject {
         case .open(let id, let url, let path):
             let result = AivaOpener.open(url: url, path: path)
             send(AivaLinkFrame.done(id: id, ok: result == nil, error: result))
+        case .openApp(let id, let name):
+            Task { @MainActor in
+                let outcome = await AivaAppOpener.open(name)
+                self.send(AivaLinkFrame.done(id: id, app: outcome))
+            }
+        case .mac(let id, let command):
+            send(AivaLinkFrame.done(id: id, sound: AivaMacControl.run(command, on: AivaCoreAudioOutput())))
+        case .home(let id, let frame):
+            if let home { home.relay(id: id, frame: frame) }
+        case .runShortcut(let id, let name):
+            Task { @MainActor in
+                self.send(AivaLinkFrame.done(id: id, shortcut: await AivaShortcuts.run(name)))
+            }
         case .turn(let turn):
             AivaLight.shared.handle(turn.answering
                 ? .answering(channel: turn.channel, replyTo: turn.replyTo)
@@ -270,7 +347,11 @@ final class AivaLink: NSObject, ObservableObject {
     }
 
     private func send(_ frame: [String: Any]) {
-        socket?.send(.string(AivaLinkFrame.encode(frame))) { _ in }
+        sendText(AivaLinkFrame.encode(frame))
+    }
+
+    private func sendText(_ text: String) {
+        socket?.send(.string(text)) { _ in }
     }
 
     // MARK: Sending what was said

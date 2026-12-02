@@ -276,7 +276,7 @@ struct AivaLinkTests {
         #expect(frame["type"] as? String == "presence")
         #expect(frame["at"] as? String == "1970-01-01T00:00:00Z")
         #expect(frame["idle_seconds"] as? Int == 42)
-        #expect(AivaLinkFrame.hello(version: "1.0")["device"] as? String == "macbook")
+        #expect(AivaLinkFrame.hello(version: "1.0", can: [])["device"] as? String == "macbook")
     }
 
     @Test("SPEAK: presence goes out on a real change, not on every idle second")
