@@ -111,6 +111,9 @@ final class AivaSpeaker {
     var wantsLevel: () -> Bool = { false }
     /// Where she sounds. It runs only while she speaks.
     var output: AivaVoiceOutput = AivaVoiceEngine()
+    /// Turns the rest of the Mac down under her, from her first sentence
+    /// until she has finished.
+    var ducker: AivaDucking = AivaDucker()
     /// How long the output stays ready between sentences of a reply still
     /// coming, before it lets go of the speakers.
     static let pause: Duration = .seconds(2)
@@ -173,6 +176,7 @@ final class AivaSpeaker {
             // Nothing left to say: let go of the speakers now.
             closing?.cancel(); closing = nil
             output.close()
+            ducker.release()
             // A reply closing with nothing left to say means she has finished.
             if effects.contains(where: { if case .done = $0 { true } else { false } }) { onQuiet() }
         } else if queue.playing == nil, closing == nil {
@@ -182,6 +186,7 @@ final class AivaSpeaker {
                 guard let self, !Task.isCancelled, self.queue.playing == nil else { return }
                 self.closing = nil
                 self.output.close()
+                self.ducker.release()
             }
         }
     }
@@ -216,7 +221,9 @@ final class AivaSpeaker {
             self.levels = nil
             self.apply(self.queue.finished(ok: ok, error: ok ? nil : "playback stopped"))
         }
-        if !started {
+        if started {
+            ducker.duck()
+        } else {
             levels = nil
             apply(queue.finished(ok: false, error: "couldn't play the audio"))
         }

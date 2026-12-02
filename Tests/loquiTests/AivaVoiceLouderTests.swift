@@ -205,9 +205,10 @@ private func rms(_ samples: [Float]) -> Double {
     (samples.reduce(0.0) { $0 + Double($1 * $1) } / Double(samples.count)).squareRoot()
 }
 
-private func pcm16(_ value: Float) -> Int16 { Int16(max(-1, min(1, value)) * 32_767) }
+func pcm16(_ value: Float) -> Int16 { Int16(max(-1, min(1, value)) * 32_767) }
 
-private func wav(_ samples: [Int16], rate: Int) -> Data {
+/// A mono 16-bit WAV file of these samples.
+func wav(_ samples: [Int16], rate: Int) -> Data {
     var data = Data()
     func put<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
     let bytes = samples.count * 2

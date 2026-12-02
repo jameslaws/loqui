@@ -520,17 +520,6 @@ struct AivaTurnLinkTests {
 }
 
 /// 16-bit mono samples as a WAV file.
-private func wav(_ samples: [Int16], rate: Int) -> Data {
-    var data = Data()
-    func put<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
-    let bytes = samples.count * 2
-    data.append(contentsOf: Array("RIFF".utf8)); put(UInt32(36 + bytes)); data.append(contentsOf: Array("WAVEfmt ".utf8))
-    put(UInt32(16)); put(UInt16(1)); put(UInt16(1)); put(UInt32(rate)); put(UInt32(rate * 2)); put(UInt16(2)); put(UInt16(16))
-    data.append(contentsOf: Array("data".utf8)); put(UInt32(bytes))
-    for sample in samples { put(sample) }
-    return data
-}
-
 /// One frame drawn into a bitmap, as on screen: its pixels and how much of
 /// each colour it shows.
 @MainActor
