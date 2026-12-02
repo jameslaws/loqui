@@ -452,13 +452,16 @@ final class VoiceKeyCenter: VoiceRecorder {
             hud.show(destination: route == .aiva ? "To Aiva"
                      : AivaSettings.shared.enabled ? "Typing" : nil)
         }
-        // Drive the HUD waveform, or her light, off the live mic level.
-        levelSink = transcriber.$level
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] level in
-                guard let self else { return }
-                if self.lightOn { AivaLight.shared.micLevel(level) } else { self.hud.push(level: level) }
-            }
+        // Drive her light off the mic's loudness, or the HUD waveform off its level.
+        if lightOn {
+            levelSink = transcriber.loudness
+                .receive(on: DispatchQueue.main)
+                .sink { AivaLight.shared.micLoudness($0.db, seconds: $0.seconds) }
+        } else {
+            levelSink = transcriber.$level
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] level in self?.hud.push(level: level) }
+        }
         warnedAboutAudio = false
         watchdog?.cancel()
         watchdog = startWatchdog()

@@ -155,6 +155,44 @@ struct AivaLevelFollower {
     }
 }
 
+/// Your voice, scaled to your own speaking range so a quiet mic and a loud
+/// one move the light alike. It keeps a floor at the room's noise and a
+/// ceiling at your loud syllables over the last few seconds, and spreads your
+/// voice across the whole range between them. Room noise stays near 0, even
+/// when you're quiet for a while, because the two never close in on each
+/// other.
+struct AivaMicGain {
+    /// Quieter than this is a mic with no sound at all, such as its first
+    /// buffers: ignored, so it can't drag the floor down.
+    static let silence = -90.0
+    /// Sound this close above the floor is still the room.
+    static let roomMargin = 6.0
+    /// The floor and ceiling never come closer than this, in decibels.
+    static let minSpan = 24.0
+    /// While there's sound, the floor creeps up this many decibels a second
+    /// (it drops at once to anything quieter), so it finds the room's noise
+    /// in the gaps between words.
+    static let floorRise = 4.0
+    /// Without loud syllables the ceiling comes down this many decibels a
+    /// second (it rises at once to anything louder).
+    static let ceilingFall = 4.0
+
+    private(set) var floor: Double?
+    private(set) var ceiling = -Double.infinity
+
+    /// One mic buffer's loudness, in decibels, lasting `seconds`. Returns
+    /// your voice from 0 (the room) to 1 (your loud syllables).
+    mutating func level(db: Double, seconds: Double) -> Double {
+        guard db > Self.silence else { return 0 }
+        let dt = max(0, seconds)
+        let low = min(db, (floor ?? db) + Self.floorRise * dt)
+        floor = low
+        ceiling = max(db, ceiling - Self.ceilingFall * dt, low + Self.minSpan)
+        let quiet = low + Self.roomMargin
+        return min(1, max(0, (db - quiet) / (ceiling - quiet)))
+    }
+}
+
 /// Turns the phase into smooth movement: it gathers out of nothing in 0.7 s,
 /// crossfades between states in 0.6 s and scatters away in 0.9 s, the timings
 /// of the plan's drawing. `done` is true once it has fully gone.
@@ -163,8 +201,9 @@ struct AivaLightMix {
 
     private var arrive = 0.0, leave = 0.0
     private var weights = [1.0, 0.0, 0.0]       // listening, thinking, speaking
-    /// Your voice: it swells as you start and settles slowly between words.
-    private var mic = AivaLevelFollower(rise: 0.05, fall: 0.45)
+    /// Your voice: each syllable pushes it out at once, and it breathes back
+    /// between them.
+    private var mic = AivaLevelFollower(rise: 0.015, fall: 0.3)
     /// Hers: quicker to settle, so it pulses with each syllable.
     private var voice = AivaLevelFollower(rise: 0.03, fall: 0.15)
     /// Reduce Motion: a gentle swell with the talking, no pulsing.
@@ -285,6 +324,7 @@ final class AivaLight {
 
     private var machine = AivaLightMachine()
     private var mix = AivaLightMix()
+    private var gain = AivaMicGain()
     private(set) var mic = 0.0
     private var previewStart: Date?
     private var window: AivaLightWindow?
@@ -302,14 +342,15 @@ final class AivaLight {
         let before = machine.phase
         machine.handle(event, at: Date())
         if event == .listening || event == .sent { mic = 0 }
+        if event == .listening { gain = AivaMicGain() }     // each recording learns your level afresh
         changed(from: before, off: event == .off)
     }
 
-    /// Your live mic level while she listens. Ignored unless the light is
-    /// listening on screen.
-    func micLevel(_ level: Double) {
+    /// Each mic buffer's loudness while she listens, in decibels, lasting
+    /// `seconds`. Ignored unless the light is listening on screen.
+    func micLoudness(_ db: Double, seconds: Double) {
         guard machine.phase == .listening, window?.isShowing == true else { return }
-        mic = level
+        mic = gain.level(db: db, seconds: seconds)
     }
 
     /// Her sentence is about to play. Returns how long to hold its first word:
