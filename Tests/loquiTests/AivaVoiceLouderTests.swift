@@ -12,14 +12,22 @@ struct AivaVoiceLouderTests {
         // As hot as a sentence can come: a full-scale 6 kHz tone whose peaks
         // fall between samples, then full-scale buzzy speech-like sound.
         let rate = 24_000
-        let between = (0..<rate / 2).map { Float(sin(Double($0) * .pi / 2 + .pi / 4)) / Float(sin(Double.pi / 4)) * 0.999 }
+        let scale: Double = 0.999 / sin(Double.pi / 4)
+        let between = (0..<rate / 2).map { i -> Float in
+            let phase: Double = Double(i) * Double.pi / 2 + Double.pi / 4
+            return Float(sin(phase) * scale)
+        }
         let buzz = (0..<rate / 2).map { i -> Float in
-            let t = Double(i) / Double(rate)
-            let wave = (1...12).reduce(0.0) { $0 + sin(2 * .pi * 140 * Double($1) * t) / Double($1) }
+            let t: Double = Double(i) / Double(rate)
+            var wave = 0.0
+            for h in 1...12 {
+                let k = Double(h)
+                wave += sin(2 * Double.pi * 140 * k * t) / k
+            }
             return Float(max(-1, min(1, wave)))
         }
-        let sound = try #require(AivaVoiceSound(audio: wav([between.map(pcm16), buzz.map(pcm16)].flatMap { $0 }, rate: rate),
-                                                format: "wav"))
+        let samples: [Int16] = between.map(pcm16) + buzz.map(pcm16)
+        let sound = try #require(AivaVoiceSound(audio: wav(samples, rate: rate), format: "wav"))
         // Through her whole chain, as the speakers get it: 48 kHz stereo.
         let heard = try renderThroughEngine(sound, rate: 48_000)
         #expect(heard.allSatisfy { channel in channel.allSatisfy { abs($0) < 1 } })
