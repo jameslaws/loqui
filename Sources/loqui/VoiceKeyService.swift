@@ -4,7 +4,7 @@ import Combine
 import SwiftUI
 
 /// The transcription hotkey — a user-configurable shortcut (default ⌘R),
-/// captured system-wide. One key, two gestures:
+/// captured system-wide. Two gestures:
 ///
 ///   single press   → start transcribing; press again to stop. The text lands
 ///                    on the clipboard AND auto-pastes at the cursor.
@@ -15,9 +15,9 @@ import SwiftUI
 /// a quick tap leaves it running (toggle, stop on next press); a hold stops it
 /// on release.
 ///
-/// A second shortcut (F1 by default, only while the Aiva link is on) records the
-/// same way but sends the words to Aiva instead of pasting them: see
-/// `VoiceRoute`.
+/// A second shortcut (F1 by default, only while the Aiva link is on) records
+/// with the same two gestures but sends the words to Aiva instead of pasting
+/// them: see `VoiceRoute` and `VoiceDelivery`.
 ///
 /// Pieces: `VoiceKeyService` owns the CGEvent tap (needs Accessibility);
 /// `VoiceKeyGestureMachine` turns raw key edges into start/stop;
@@ -179,11 +179,99 @@ enum VoiceRoute: Equatable {
     }
 }
 
+// MARK: - Where the words go
+
+/// What happens to a finished recording's words. A recording keeps the job its
+/// key started it with; stopping it with the OTHER key sends it nowhere, so a
+/// forgotten Aiva recording can't go to Aiva when you meant to dictate, and
+/// dictation can't go to Aiva by a slip of the key. Words go to Aiva only when
+/// the Aiva key ended the recording too, never on the silence watchdog. When
+/// nothing is sent the words wait on the clipboard, so nothing said is lost.
+enum VoiceDelivery: Equatable {
+    case paste, aiva, clipboard
+
+    /// `stoppedBy` is the job of the key that ended it (pressed again, or let
+    /// go after a hold); nil when no key did (the silence watchdog).
+    static func after(started: VoiceRoute, stoppedBy: VoiceRoute?) -> VoiceDelivery {
+        switch (started, stoppedBy) {
+        case (.aiva, .aiva): .aiva
+        case (.paste, .paste), (.paste, nil): .paste
+        case (.aiva, _), (.paste, .aiva): .clipboard
+        }
+    }
+}
+
+/// A decided stop: why it ended, which key ended it (nil when none did), and
+/// where the words go.
+struct VoiceStop: Equatable {
+    let reason: String
+    let stoppedBy: VoiceRoute?
+    let delivery: VoiceDelivery
+}
+
+/// A recorder's start/stop bookkeeping: whether a recording is live, which job
+/// it's for, and a stop that came before the microphone was up. The FIRST stop
+/// decides where the words go; later presses while the mic is still starting
+/// can't change it.
+struct VoiceRecordingState {
+    private(set) var active = false
+    private(set) var route = VoiceRoute.paste
+    private var starting = false
+    private var stopWhenStarted: VoiceStop?
+
+    /// Begins a recording for `route`; false when one is already live.
+    mutating func start(_ route: VoiceRoute) -> Bool {
+        guard !active else { return false }
+        self.route = route
+        active = true
+        starting = true
+        stopWhenStarted = nil
+        return true
+    }
+
+    /// The microphone is up (`ok`) or refused. Returns a stop that came while
+    /// it was starting, to be carried out now.
+    mutating func began(_ ok: Bool) -> VoiceStop? {
+        starting = false
+        let pending = stopWhenStarted
+        stopWhenStarted = nil
+        guard ok else { active = false; return nil }
+        if pending != nil { active = false }
+        return pending
+    }
+
+    /// Asks to stop. Returns the stop to carry out now, or nil when nothing is
+    /// live or the mic isn't up yet (then `began` returns it).
+    mutating func stop(reason: String, stoppedBy: VoiceRoute?) -> VoiceStop? {
+        guard active else { return nil }
+        let stop = VoiceStop(reason: reason, stoppedBy: stoppedBy,
+                             delivery: VoiceDelivery.after(started: route, stoppedBy: stoppedBy))
+        // A quick tap can let go before the mic has finished starting; stopping
+        // then would leave it starting up after the stop. Stop once it's up.
+        if starting {
+            if stopWhenStarted == nil { stopWhenStarted = stop }
+            return nil
+        }
+        active = false
+        return stop
+    }
+}
+
+/// What the gesture machine drives: the real one is `VoiceKeyCenter`.
+@MainActor
+protocol VoiceRecorder: AnyObject {
+    var recordingActive: Bool { get }
+    func startRecording(_ route: VoiceRoute)
+    func stopRecording(reason: String, stoppedBy: VoiceRoute?)
+}
+
 // MARK: - Gesture machine
 
-/// Raw key edges → start/stop. Recording starts on key-DOWN (zero latency);
-/// the hold threshold only classifies the release. A press while a capture is
-/// already live is an instant stop.
+/// Raw key edges → start/stop, the same for both keys. Recording starts on
+/// key-DOWN (zero latency); the hold threshold only classifies the release:
+/// a quick tap leaves it running until the next press, a hold stops it on
+/// release. A press of either key while a capture is live stops it; which key
+/// it was decides where the words go (`VoiceDelivery`).
 @MainActor
 final class VoiceKeyGestureMachine {
     private enum S {
@@ -193,20 +281,15 @@ final class VoiceKeyGestureMachine {
         case swallowUp   // this press was consumed as a stop — eat its key-up
     }
 
+    private unowned let recorder: VoiceRecorder
     private var state: S = .idle
     private var holdTimer: Task<Void, Never>?
     private let holdThreshold: Double = 0.35
     /// The key that started the gesture in flight; only its key-up ends it.
     private var heldKey: Int64?
-    private var heldRoute: VoiceRoute = .paste
+    private var heldRoute = VoiceRoute.paste
 
-    /// Does letting go end the recording? Dictation has two gestures (a tap
-    /// leaves it running until the next press; a hold stops on release). The
-    /// Aiva key is hold-to-talk only: letting go always ends it, so a quick
-    /// tap never leaves a capture running for the next key to send.
-    nonisolated static func releaseStops(_ route: VoiceRoute, heldPastThreshold: Bool) -> Bool {
-        heldPastThreshold || route == .aiva
-    }
+    init(recorder: VoiceRecorder) { self.recorder = recorder }
 
     func expectsKeyUp(_ keyCode: Int64) -> Bool {
         switch state {
@@ -216,49 +299,47 @@ final class VoiceKeyGestureMachine {
     }
 
     func keyDown(_ route: VoiceRoute, keyCode: Int64) {
-        let center = VoiceKeyCenter.shared
         switch state {
         case .idle:
             heldKey = keyCode
             heldRoute = route
-            // A live capture turns the next press of either key into an
-            // instant stop; the recording keeps the job it started with.
-            if center.recordingActive {
-                center.stopRecording(reason: "toggle press")
+            // A live capture turns the next press of either key into a stop.
+            if recorder.recordingActive {
+                recorder.stopRecording(reason: "toggle press", stoppedBy: route)
                 state = .swallowUp
                 return
             }
             // Start transcribing immediately. The hold timer only promotes the
             // gesture to push-to-talk if the key is still down at the threshold.
-            center.startRecording(route)
+            recorder.startRecording(route)
             state = .down
             holdTimer?.cancel()
             holdTimer = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(self?.holdThreshold ?? 0.35))
-                guard !Task.isCancelled, let self else { return }
-                if self.state == .down { self.state = .hold }
+                guard !Task.isCancelled else { return }
+                self?.holdThresholdPassed()
             }
         case .down, .hold, .swallowUp:
-            break   // autorepeat is filtered upstream; anything else is noise
+            break   // autorepeat is filtered upstream; the other key while one is held is ignored
         }
     }
 
+    /// The key is still down at the threshold: letting go will stop it.
+    func holdThresholdPassed() {
+        if state == .down { state = .hold }
+    }
+
     func keyUp() {
-        let center = VoiceKeyCenter.shared
         holdTimer?.cancel()
         switch state {
         case .down:
-            // Released before the threshold → a TAP. Dictation's toggle mode
-            // leaves it recording for the next press to stop; the Aiva key
-            // stops now.
+            // Released before the threshold → a TAP: keep recording until the
+            // next press.
             state = .idle
-            if Self.releaseStops(heldRoute, heldPastThreshold: false) {
-                center.stopRecording(reason: "Aiva key released")
-            }
         case .hold:
-            // Held past the threshold → push-to-talk. Release stops + pastes.
+            // Held past the threshold → push-to-talk. Release stops and delivers.
             state = .idle
-            center.stopRecording(reason: "push-to-talk release")
+            recorder.stopRecording(reason: "push-to-talk release", stoppedBy: heldRoute)
         case .swallowUp:
             state = .idle
         case .idle:
@@ -283,24 +364,23 @@ final class VoiceKeyGestureMachine {
 final class TranscriberState: ObservableObject {
     static let shared = TranscriberState()
     @Published var recording = false
+    @Published var route: VoiceRoute?   // which job the live recording is for
 }
 
 @MainActor
-final class VoiceKeyCenter {
+final class VoiceKeyCenter: VoiceRecorder {
     static let shared = VoiceKeyCenter()
-    let machine = VoiceKeyGestureMachine()
+    private(set) lazy var machine = VoiceKeyGestureMachine(recorder: self)
 
     private let transcriber = VoiceTranscriber()
-    private(set) var recordingActive = false
+    private var state = VoiceRecordingState()
+    var recordingActive: Bool { state.active }
     private var finishing = false                 // stop()'s async drain is still in flight
     private var watchdog: Task<Void, Never>?      // max-duration safety auto-stop
     private let hud = VoiceKeyHUD()
     private var levelSink: AnyCancellable?
     private var recordingStartedAt: Date?         // for the logged dictation duration
     private var warnedAboutAudio = false
-    private var route: VoiceRoute = .paste        // what the recording in flight is for
-    private var starting = false                  // begin() hasn't returned yet
-    private var stopWhenStarted: String?          // a stop that came while starting
 
     /// The old watchdog capped a *session* at 5 minutes, which cut real
     /// dictations off mid-sentence. What it was actually guarding against is a
@@ -355,13 +435,15 @@ final class VoiceKeyCenter {
             hud.notice("Link Aiva first: loqui Settings → Aiva")
             return
         }
+        guard state.start(route) else { return }
         // She stops talking when you start: the mic would hear her otherwise.
         AivaLink.shared.speaker.interrupt()
-        self.route = route
-        recordingActive = true
         recordingStartedAt = Date()
         TranscriberState.shared.recording = true
-        hud.show()
+        TranscriberState.shared.route = route
+        // Say where the words will go whenever there's a choice of two.
+        hud.show(destination: route == .aiva ? "To Aiva"
+                 : AivaSettings.shared.enabled ? "Typing" : nil)
         // Drive the HUD waveform off the live mic level.
         levelSink = transcriber.$level
             .receive(on: DispatchQueue.main)
@@ -369,33 +451,32 @@ final class VoiceKeyCenter {
         warnedAboutAudio = false
         watchdog?.cancel()
         watchdog = startWatchdog()
-        starting = true
         Task { @MainActor in
             let began = await transcriber.begin()
-            starting = false
+            let pending = state.began(began)
             if !began {
-                stopWhenStarted = nil
-                recordingActive = false
                 TranscriberState.shared.recording = false
+                TranscriberState.shared.route = nil
                 levelSink = nil
                 watchdog?.cancel(); watchdog = nil
                 hud.notice("loqui needs microphone access to hear you")
-            } else if let reason = stopWhenStarted {
-                stopWhenStarted = nil
-                stopRecording(reason: reason)
+            } else if let pending {
+                finish(pending)
             }
         }
     }
 
-    /// Stop, clean the transcript, put it on the clipboard, and paste it where
-    /// the cursor already is. Loqui is never activated — the HUD is a
-    /// non-activating panel, so the frontmost app keeps focus and gets the ⌘V.
-    func stopRecording(reason: String = "key press") {
-        guard recordingActive else { return }
-        // A quick tap can let go before the mic has finished starting; stopping
-        // then would leave it starting up after the stop. Stop once it's up.
-        if starting { stopWhenStarted = reason; return }
-        recordingActive = false
+    /// Stop, clean the transcript, and deliver it (`VoiceDelivery`): dictation
+    /// goes on the clipboard and is pasted where the cursor already is. Loqui
+    /// is never activated — the HUD is a non-activating panel, so the frontmost
+    /// app keeps focus and gets the ⌘V. `stoppedBy` is the job of the key that
+    /// ended it, nil when no key did.
+    func stopRecording(reason: String = "key press", stoppedBy: VoiceRoute? = nil) {
+        if let stop = state.stop(reason: reason, stoppedBy: stoppedBy) { finish(stop) }
+    }
+
+    private func finish(_ stop: VoiceStop) {
+        let route = state.route, reason = stop.reason
         // Measure here, not after the drain — the transcription tail isn't
         // speaking time and would drag the words-per-minute figure down.
         let spoken = recordingStartedAt.map { Date().timeIntervalSince($0) }
@@ -403,6 +484,7 @@ final class VoiceKeyCenter {
         finishing = true            // block a restart until the drain/teardown finishes
         watchdog?.cancel(); watchdog = nil
         TranscriberState.shared.recording = false
+        TranscriberState.shared.route = nil
         levelSink = nil
         hud.finishing()
         Task { @MainActor in
@@ -420,9 +502,23 @@ final class VoiceKeyCenter {
             let text = TextCleanup.shared.process(raw)
             CleanupAudit.diff(raw: raw, cleaned: text)
             let words = text.split(whereSeparator: { $0.isWhitespace }).count
-            if route == .aiva {
+            switch stop.delivery {
+            case .aiva:
                 await sendToAiva(text, words: words, spoken: spoken, reason: reason)
                 return
+            case .clipboard:
+                // The other key (or the watchdog) ended it: send nothing, paste nothing.
+                voiceKeyLog("\(route == .aiva ? "Aiva message" : "dictation") ended (\(reason)) without its own key — \(words) words left on the clipboard, nothing sent or pasted")
+                Self.copy(text)
+                hud.notice(stop.stoppedBy == nil
+                    ? "Not sent to Aiva: it stopped on its own. Your words are on the clipboard."
+                    : route == .aiva
+                        ? "Not sent to Aiva: you pressed your dictation key. Your words are on the clipboard."
+                        : "Not typed or sent: you pressed the Aiva key. Your words are on the clipboard.",
+                    seconds: 3)
+                return
+            case .paste:
+                break
             }
             // Every session now records WHY it ended, alongside its words and
             // duration. Without this a short paste is indistinguishable from a
@@ -430,9 +526,7 @@ final class VoiceKeyCenter {
             voiceKeyLog("dictation ended (\(reason)) — \(words) words in \(Int(spoken ?? 0))s")
             DictationLog.shared.record(words: words, seconds: spoken)
             TranscriptionHistory.shared.record(text: text)   // local history (respects retention)
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.setString(text, forType: .string)
+            Self.copy(text)
             // The text is on the clipboard and we paste it at the cursor, so a
             // quick "Pasted" is all the HUD needs — showing the text again is
             // redundant clutter (and the focused-field detection that gated it
@@ -455,11 +549,15 @@ final class VoiceKeyCenter {
         if sent {
             hud.finished(label: "Sent to Aiva")
         } else {
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.setString(text, forType: .string)
+            Self.copy(text)
             hud.notice("Couldn’t reach Aiva. Your words are on the clipboard.")
         }
+    }
+
+    private static func copy(_ text: String) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
     }
 
     private static func synthesizePaste() {
@@ -492,9 +590,12 @@ private final class VoiceKeyHUD {
     private let model = VoiceKeyHUDModel()
     private var hideWork: Task<Void, Never>?
 
-    func show() {
+    /// `destination` names where the words will go ("To Aiva", "Typing"); nil
+    /// shows none.
+    func show(destination: String?) {
         hideWork?.cancel()
         model.reset()
+        model.destination = destination ?? ""
         model.phase = .listening
         ensurePanel()
         position()
@@ -519,8 +620,8 @@ private final class VoiceKeyHUD {
     }
 
     /// A brief notice (e.g. a permission problem), then fade.
-    func notice(_ message: String) {
-        present(text: message, label: "", error: true, seconds: 1.8)
+    func notice(_ message: String, seconds: Double = 1.8) {
+        present(text: message, label: "", error: true, seconds: seconds)
     }
 
     private func present(text: String, label: String, error: Bool, seconds: Double) {
@@ -577,6 +678,7 @@ private final class VoiceKeyHUDModel: ObservableObject {
     @Published var resultText = ""      // shown only when there's no paste target
     @Published var doneLabel = ""       // "Pasted" / "On clipboard"
     @Published var doneIsError = false
+    @Published var destination = ""     // where the words in progress will go
 
     func reset() {
         level = 0
@@ -629,6 +731,12 @@ private struct VoiceKeyHUDView: View {
                     .font(.system(size: 22, weight: .semibold))
                     .foregroundStyle(hudMagenta)
                     .opacity(pulse ? 0.5 : 1)
+                if !model.destination.isEmpty {
+                    Text(model.destination.uppercased())
+                        .font(.system(size: 11, weight: .bold))
+                        .tracking(2)
+                        .foregroundStyle(.white.opacity(0.92))
+                }
             case .done:
                 Image(systemName: model.doneIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                     .font(.system(size: 18))

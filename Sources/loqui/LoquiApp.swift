@@ -172,10 +172,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     /// whenever the menu opens.
     func menuWillOpen(_ menu: NSMenu) {
         let shortcut = ShortcutStore.shared.shortcut.display
-        statusLine.title = TranscriberState.shared.recording
-            ? "Recording — press \(shortcut) to stop"
+        let aivaKey = ShortcutStore.aiva.shortcut.display
+        let state = TranscriberState.shared
+        statusLine.title = state.recording
+            ? state.route == .aiva
+                ? "Talking to Aiva — press \(aivaKey) to send"
+                : "Recording — press \(shortcut) to stop"
             : AivaSettings.shared.enabled
-                ? "Press \(shortcut) to transcribe, hold \(ShortcutStore.aiva.shortcut.display) for Aiva"
+                ? "Press \(shortcut) to transcribe, \(aivaKey) for Aiva"
                 : "Press \(shortcut) to transcribe"
         rebuildRecentMenu()
     }

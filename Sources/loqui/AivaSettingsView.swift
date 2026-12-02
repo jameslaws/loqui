@@ -14,7 +14,7 @@ struct AivaSettingsView: View {
         Form {
             Section {
                 Toggle("Talk to Aiva", isOn: $settings.enabled.animation())
-                Text("Hold the Aiva key, speak, and let go: your words go to Aiva, your own assistant server, instead of the cursor. She can answer out loud and open things on this Mac. While this is off, Loqui makes no connection to it.")
+                Text("Press the Aiva key and speak: your words go to Aiva, your own assistant server, instead of the cursor. She can answer out loud and open things on this Mac. While this is off, Loqui makes no connection to it.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
@@ -47,7 +47,7 @@ struct AivaSettingsView: View {
                 Section("Shortcut") {
                     ShortcutRecorderView(
                         store: .aiva, title: "Aiva shortcut",
-                        help: "Hold, speak, let go: it sends. Nothing is pasted. With Talk to Aiva off, the key keeps its normal job.",
+                        help: "Works like your dictation key: tap to start and tap again to send, or hold, speak and let go. Nothing is pasted. Press the other key while one is recording and it stops without sending or typing anything: your words go on the clipboard. With Talk to Aiva off, the key keeps its normal job.",
                         other: { ShortcutStore.shared.shortcut })
                     if aivaKey.shortcut.sameKey(as: dictationKey.shortcut) {
                         Text("This is also your dictation shortcut, so it dictates. Pick another key.")

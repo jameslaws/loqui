@@ -45,19 +45,160 @@ struct AivaKeyTests {
         #expect(!HotShortcut.aivaDefault.sameKey(as: dictation))
     }
 
-    @Test("KEY-01: letting go of the Aiva key always sends, even after a quick tap")
-    func aivaIsHoldToTalk() {
-        #expect(VoiceKeyGestureMachine.releaseStops(.aiva, heldPastThreshold: false))
-        #expect(VoiceKeyGestureMachine.releaseStops(.aiva, heldPastThreshold: true))
-        // Dictation keeps its tap-to-toggle.
-        #expect(!VoiceKeyGestureMachine.releaseStops(.paste, heldPastThreshold: false))
-        #expect(VoiceKeyGestureMachine.releaseStops(.paste, heldPastThreshold: true))
-    }
-
     @Test("A held modifier means it isn't the Aiva key")
     func exactModifiers() {
         #expect(VoiceRoute.forKeyDown(keyCode: f1, flags: [fn, .maskShift], dictation: dictation,
                                       aiva: .aivaDefault, aivaOn: true) == nil)
+    }
+}
+
+/// F1 presses like F5: tap to start and tap to send, or hold and let go. The
+/// machine is driven with real key edges. The recorder keeps the real
+/// `VoiceRecordingState` bookkeeping and stands in only for the microphone,
+/// which can be refused or slow to start.
+@MainActor
+struct AivaKeyGestureTests {
+    private let f1: Int64 = 122, f5: Int64 = 96
+
+    private final class Recorder: VoiceRecorder {
+        var micAllowed = true
+        var micSlow = false             // the mic stays "starting" until `micUp()`
+        var delivered: [VoiceDelivery] = []
+        private var state = VoiceRecordingState()
+
+        var recordingActive: Bool { state.active }
+
+        func startRecording(_ route: VoiceRoute) {
+            guard state.start(route) else { return }
+            if !micSlow { micUp() }
+        }
+
+        func micUp() {
+            if let stop = state.began(micAllowed) { delivered.append(stop.delivery) }
+        }
+
+        func stopRecording(reason: String, stoppedBy: VoiceRoute?) {
+            if let stop = state.stop(reason: reason, stoppedBy: stoppedBy) { delivered.append(stop.delivery) }
+        }
+    }
+
+    private let recorder = Recorder()
+    private let machine: VoiceKeyGestureMachine
+
+    init() { machine = VoiceKeyGestureMachine(recorder: recorder) }
+
+    private func route(_ key: Int64) -> VoiceRoute { key == f1 ? .aiva : .paste }
+
+    private func tap(_ key: Int64) {
+        machine.keyDown(route(key), keyCode: key)
+        #expect(machine.expectsKeyUp(key))
+        machine.keyUp()
+    }
+
+    private func hold(_ key: Int64) {
+        machine.keyDown(route(key), keyCode: key)
+        machine.holdThresholdPassed()
+        machine.keyUp()
+    }
+
+    /// The four plain sequences, each from a clean start.
+    private func plainSequencesWork() {
+        tap(f1); #expect(recorder.recordingActive)    // a tap leaves it listening
+        tap(f1); #expect(recorder.delivered.last == .aiva)
+        hold(f1); #expect(recorder.delivered.last == .aiva)
+        tap(f5); #expect(recorder.recordingActive)
+        tap(f5); #expect(recorder.delivered.last == .paste)
+        hold(f5); #expect(recorder.delivered.last == .paste)
+        #expect(!recorder.recordingActive)
+    }
+
+    @Test("F1 tap and tap again sends to Aiva; F1 hold and let go sends to Aiva; F5 does both and types")
+    func sameGesturesBothKeys() {
+        plainSequencesWork()
+        #expect(recorder.delivered == [.aiva, .aiva, .paste, .paste])
+    }
+
+    @Test("F1 tap, then F5: stops, sends nothing to Aiva and types nothing; the words wait on the clipboard")
+    func aivaThenDictationKey() {
+        tap(f1)
+        tap(f5)
+        #expect(recorder.delivered == [.clipboard])
+        #expect(!recorder.recordingActive)
+        tap(f5); tap(f5)                               // the next dictation is normal
+        #expect(recorder.delivered.last == .paste)
+    }
+
+    @Test("F5 tap, then F1: dictation never goes to Aiva; the words wait on the clipboard")
+    func dictationThenAivaKey() {
+        tap(f5)
+        tap(f1)
+        #expect(recorder.delivered == [.clipboard])
+        tap(f1); tap(f1)                               // the next Aiva message is normal
+        #expect(recorder.delivered.last == .aiva)
+    }
+
+    @Test("While one key is held, pressing the other does nothing; letting go sends where it started")
+    func otherKeyWhileHeld() {
+        machine.keyDown(.aiva, keyCode: f1)
+        machine.holdThresholdPassed()
+        machine.keyDown(.paste, keyCode: f5)
+        #expect(!machine.expectsKeyUp(f5))
+        machine.keyUp()
+        #expect(recorder.delivered == [.aiva])
+    }
+
+    @Test("After the microphone is refused, neither key is stuck, and every sequence works once it's back")
+    func afterMicRefused() {
+        recorder.micAllowed = false
+        tap(f1); tap(f5); hold(f1); hold(f5)
+        #expect(recorder.delivered.isEmpty)
+        #expect(!recorder.recordingActive)
+        recorder.micAllowed = true
+        plainSequencesWork()
+        tap(f1); tap(f5); tap(f5); tap(f1)
+        #expect(recorder.delivered.suffix(2) == [.clipboard, .clipboard])
+    }
+
+    @Test("While the mic is still starting, the first stop decides: F1, F5, F1 never sends to Aiva")
+    func slowMicFirstStopDecides() {
+        recorder.micSlow = true
+        tap(f1); tap(f5); tap(f1)
+        #expect(recorder.delivered.isEmpty)            // nothing happens until the mic is up
+        recorder.micUp()
+        #expect(recorder.delivered == [.clipboard])
+        #expect(!recorder.recordingActive)
+
+        tap(f1); tap(f1); tap(f5)                      // started and ended by F1: sent, whatever comes next
+        recorder.micUp()
+        #expect(recorder.delivered.last == .aiva)
+
+        tap(f5); tap(f1); tap(f5)
+        recorder.micUp()
+        #expect(recorder.delivered.last == .clipboard)
+        recorder.micSlow = false
+        plainSequencesWork()
+    }
+
+    @Test("A forgotten Aiva recording that stops on silence is not sent; dictation still types")
+    func watchdogNeverSends() {
+        #expect(VoiceDelivery.after(started: .aiva, stoppedBy: nil) == .clipboard)
+        #expect(VoiceDelivery.after(started: .paste, stoppedBy: nil) == .paste)
+    }
+
+    @Test("After the key listener is cut mid-hold (a lost key-up), the next press of either key stops safely")
+    func afterLostKeyUp() {
+        machine.keyDown(.aiva, keyCode: f1)
+        machine.holdThresholdPassed()
+        machine.reset()                                // the listener came back; F1's key-up was lost
+        #expect(!machine.expectsKeyUp(f1))
+        tap(f5)
+        #expect(recorder.delivered == [.clipboard])
+
+        machine.keyDown(.paste, keyCode: f5)
+        machine.reset()
+        tap(f5)
+        #expect(recorder.delivered.last == .paste)
+        plainSequencesWork()
     }
 }
 
