@@ -20,6 +20,10 @@ struct AivaSpeechQueue {
     private var closed: Set<String> = []
     private var started: [String] = []
 
+    /// Nothing playing, nothing waiting, and no reply still coming: she has
+    /// finished. A gap between a streamed reply's sentences isn't quiet.
+    var isQuiet: Bool { playing == nil && waiting.isEmpty && started.isEmpty }
+
     mutating func enqueue(_ speech: AivaSpeech) -> [Effect] {
         guard !closed.contains(speech.id) else { return [] }
         if !started.contains(speech.id) { started.append(speech.id) }
@@ -93,6 +97,10 @@ struct AivaSpeechQueue {
 @MainActor
 final class AivaSpeaker: NSObject, AVAudioPlayerDelegate {
     var onDone: (String, Bool, String?) -> Void = { _, _, _ in }
+    /// A sentence is about to play; returns how long to hold it first.
+    var onSentence: (AivaSpeech) -> TimeInterval = { _ in 0 }
+    /// She has finished: nothing playing and no reply still coming.
+    var onQuiet: () -> Void = {}
 
     private var queue = AivaSpeechQueue()
     private var player: AVAudioPlayer?
@@ -101,7 +109,17 @@ final class AivaSpeaker: NSObject, AVAudioPlayerDelegate {
     func stop(id: String) { apply(queue.stop(id: id)) }
     func interrupt() { apply(queue.interrupt()) }
 
+    /// How loud she is right now, 0…1, for her light.
+    func level() -> Double {
+        guard let player, player.isPlaying else { return 0 }
+        player.updateMeters()
+        let db = Double(player.averagePower(forChannel: 0))   // about -50 (quiet) to 0 (loudest)
+        return min(1, max(0, (db + 42) / 36))
+    }
+
     private func apply(_ effects: [AivaSpeechQueue.Effect]) {
+        // A reply closing with nothing left to say means she has finished.
+        defer { if queue.isQuiet, effects.contains(where: { if case .done = $0 { true } else { false } }) { onQuiet() } }
         for effect in effects {
             switch effect {
             case .play(let speech): play(speech)
@@ -127,8 +145,10 @@ final class AivaSpeaker: NSObject, AVAudioPlayerDelegate {
             return
         }
         next.delegate = self
+        next.isMeteringEnabled = true
         player = next
-        if !next.play() {
+        let hold = onSentence(speech)
+        if !(hold > 0 ? next.play(atTime: next.deviceCurrentTime + hold) : next.play()) {
             player = nil
             apply(queue.finished(ok: false, error: "couldn't play the audio"))
         }

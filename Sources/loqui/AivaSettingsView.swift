@@ -55,6 +55,20 @@ struct AivaSettingsView: View {
                     }
                 }
 
+                Section("On screen") {
+                    Toggle("Show Aiva on screen", isOn: $settings.showLight)
+                    Picker("Where", selection: $settings.lightPlace) {
+                        ForEach(AivaLightPlace.allCases) { Text($0.label).tag($0) }
+                    }
+                    .disabled(!settings.showLight)
+                    LabeledContent("See it once") {
+                        Button("Preview") { AivaLight.shared.preview() }
+                            .disabled(!settings.showLight)
+                    }
+                    Text("A soft light shows on the screen you're using while you hold the Aiva key, while she works out her answer and while she speaks on this Mac, then fades away. It never takes a click or the keyboard.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
                 Section("What Aiva gets") {
                     Text("Only the words you say with the Aiva key (heard on this Mac; the sound never leaves it), and whether you're at this Mac: awake, locked, screensaver, how long since you last typed or moved the mouse, sound muted and volume, a Zoom meeting, a zencastr.com tab open, and whether another app is using the microphone. Never your dictation, what's on screen, or which sites you visit.")
                         .font(.caption).foregroundStyle(.secondary)
