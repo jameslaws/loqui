@@ -2,8 +2,8 @@ import AppKit
 import QuartzCore
 
 // The Fireflies look from the plan (plans/aiva-presence-orb, mockups/presence.html):
-// a loose cloud of small lights that gathers out of nothing, tightens with your
-// voice, circles in rings while she thinks, ripples with her words and scatters.
+// a loose cloud of small lights that gathers out of nothing, swells with your
+// voice, circles in rings while she thinks, pulses with her words and scatters.
 
 /// One colour, 0…255 a channel.
 struct AivaRGB: Equatable, Hashable {
@@ -21,9 +21,15 @@ struct AivaRGB: Equatable, Hashable {
 }
 
 enum AivaFireflies {
+    /// How much bigger than the plan's drawing it is: James asked for two to
+    /// three times.
+    static let size = 2.5
     /// The window's side and the cloud's radius, in points.
-    static let side: CGFloat = 260
-    static let radius = 34.0
+    static let side = CGFloat(260 * size)
+    static let radius = 34 * size
+    /// How far from its middle the light reaches at its biggest, swollen with
+    /// a loud voice: what has to stay on screen.
+    static let reach = CGFloat(radius * 2)
 
     /// Her colours: listening in the app's pink, thinking violet, speaking the
     /// app's green. Three of each, for light and dark.
@@ -76,13 +82,18 @@ enum AivaFireflies {
         let p = m.p
         guard p > 0.001 else { return }
         let R = radius, cx = Double(center.x), cy = Double(center.y)
-        // Reduce Motion: the shape and place hold still; only colour and fading change.
+        // Reduce Motion: the shape and place hold still; colour and fading
+        // change, and it swells gently with the talking, never pulsing.
         let t = f.still ? 5 : f.t
         let spin = f.still ? 2 : f.spin
         let think = f.still ? 0 : m.think
         let lvl = f.still ? 0 : m.mic * m.listen + m.voice * m.speak
         let leaving = f.still ? 0 : m.leaving
         let gather = f.still ? 1 : aivaSmooth(0, 1, p)
+        // It swells with the voice it hears or speaks: a third bigger at its loudest.
+        let swell = f.still ? 1 + 0.12 * m.calm * (m.listen + m.speak) : 1 + 0.32 * lvl
+        // Silence is dimmer than talking while it listens or speaks; thinking keeps its light.
+        let bright = 0.75 + 0.45 * lvl - 0.15 * (m.listen + m.speak) * (1 - lvl)
 
         ctx.saveGState()
         defer { ctx.restoreGState() }
@@ -90,11 +101,11 @@ enum AivaFireflies {
 
         // A faint glow at the middle so the cloud reads as one thing.
         let glow = colour(m, dark: dark, 0)
-        let glowAlpha = (dark ? 0.2 : 0.1) * p * (1 - m.leaving)
+        let glowAlpha = (dark ? 0.2 : 0.1) * p * (1 - m.leaving) * (0.8 + 0.6 * lvl)
         if let gradient = CGGradient(colorsSpace: nil, colors: [glow.cg(glowAlpha), glow.cg(0)] as CFArray,
                                      locations: [0, 1]) {
             ctx.drawRadialGradient(gradient, startCenter: center, startRadius: 0,
-                                   endCenter: center, endRadius: R * 1.9, options: [])
+                                   endCenter: center, endRadius: R * 1.9 * swell, options: [])
         }
 
         let cr = cos(spin), sr = sin(spin)
@@ -109,19 +120,19 @@ enum AivaFireflies {
             hx = mix(q.sx, hx2 * 1.05, think); hy = mix(q.sy, hy2 * 1.05, think); hz = mix(q.sz, hz, think)
             // It turns slowly.
             let x = hx * cr + hz * sr, z = -hx * sr + hz * cr, y = hy
-            // Speaking: waves run out from the middle with her voice.
-            // Listening: the cloud tightens and brightens with yours.
-            let wave = 1 + (f.still ? 0 : m.speak * m.voice) * 0.55 * (0.5 + 0.5 * sin(t * 9 - abs(y) * 5 + q.seed * 2))
-            let squeeze = 1 - 0.12 * (f.still ? 0 : m.listen * m.mic)
+            // The whole cloud swells with the voice. Speaking, waves also run
+            // out from the middle with her words; listening, the lights stir
+            // as they hear yours.
+            let wave = 1 + (f.still ? 0 : m.speak * m.voice) * 0.3 * (0.5 + 0.5 * sin(t * 9 - abs(y) * 5 + q.seed * 2))
             let drift = R * (0.1 + 0.9 * (1 - gather) + 2.6 * leaving)
-            let wob = 0.18 * R
-            let px = cx + x * R * wave * squeeze + (AivaNoise.value(t * 0.6 + q.seed * 40) - 0.5) * wob + q.dx * drift
-            let py = cy + y * R * wave * squeeze + (AivaNoise.value(t * 0.6 + q.seed * 70) - 0.5) * wob
+            let wob = 0.18 * R * (1 + (f.still ? 0 : 0.7 * m.listen * m.mic))
+            let px = cx + x * R * wave * swell + (AivaNoise.value(t * 0.6 + q.seed * 40) - 0.5) * wob + q.dx * drift
+            let py = cy + y * R * wave * swell + (AivaNoise.value(t * 0.6 + q.seed * 70) - 0.5) * wob
                 + q.dy * drift - leaving * R * 0.8 * q.seed
             let depth = (z + 1) / 2
             let twinkle = 0.65 + 0.35 * sin(t * (2 + q.seed * 3) + q.seed * 20)
-            let a = p * (0.25 + 0.75 * depth) * twinkle * (0.75 + 0.45 * lvl) * (1 - 0.9 * m.leaving)
-            let s = (dark ? 4.2 : 3.6) + 4.8 * depth + 3 * lvl * depth
+            let a = p * (0.25 + 0.75 * depth) * twinkle * bright * (1 - 0.9 * m.leaving)
+            let s = ((dark ? 4.2 : 3.6) + 4.8 * depth + 3 * lvl * depth) * size
             ctx.setAlpha(min(1, max(0, a)))
             ctx.draw(sprite(colours[q.c], dark: dark), in: CGRect(x: px - s / 2, y: py - s / 2, width: s, height: s))
         }
@@ -191,7 +202,8 @@ final class AivaLightWindow: NSObject {
     func show(at place: AivaLightPlace) {
         let screen = NSScreen.main ?? NSScreen.screens.first
         if let screen {
-            panel.setFrame(place.frame(side: AivaFireflies.side, visible: screen.visibleFrame), display: false)
+            panel.setFrame(place.frame(side: AivaFireflies.side, reach: AivaFireflies.reach,
+                                       visible: screen.visibleFrame), display: false)
         }
         framesDrawn = 0
         view.current = nil
@@ -207,39 +219,61 @@ final class AivaLightWindow: NSObject {
         link = nil
         panel.orderOut(nil)
         view.current = nil
+        view.redraw()           // nothing left over for next time
     }
 
     @objc private func tick(_ link: CADisplayLink) {
         guard let frame = onFrame(link.timestamp) else { return }
         let dark = panel.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         // Held still (Reduce Motion), an unchanged frame isn't drawn again.
-        if frame.still, let shown = view.current, shown.moment == frame.moment, view.dark == dark { return }
+        if frame.still, let shown = view.current, shown.stillLook == frame.stillLook, view.dark == dark { return }
         view.current = frame
         view.dark = dark
-        view.needsDisplay = true
+        view.redraw()
         framesDrawn += 1
     }
 }
 
+/// Draws the light into its own layer at one pixel a point. Its lights are
+/// soft, so on a Retina screen this looks the same as full resolution and
+/// takes about a third of the work at this size.
 private final class AivaLightView: NSView {
-    var current: AivaLightFrame?
-    var dark = true
+    var current: AivaLightFrame? { get { painter.current } set { painter.current = newValue } }
+    var dark: Bool { get { painter.dark } set { painter.dark = newValue } }
+    private let canvas = CALayer()
+    private let painter = Painter()
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        canvas.frame = bounds
+        canvas.contentsScale = 1
+        canvas.isOpaque = false
+        canvas.delegate = painter
+        layer = canvas          // the view hosts this layer, so AppKit leaves its scale alone
         wantsLayer = true
-        layerContentsRedrawPolicy = .onSetNeedsDisplay
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    override var isFlipped: Bool { true }   // top-down, as the plan's drawing is
-    override var isOpaque: Bool { false }
+    func redraw() { canvas.setNeedsDisplay() }
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        ctx.clear(bounds)
-        guard let current else { return }
-        AivaFireflies.draw(ctx, center: CGPoint(x: bounds.midX, y: bounds.midY), frame: current, dark: dark)
+    private final class Painter: NSObject, CALayerDelegate {
+        var current: AivaLightFrame?
+        var dark = true
+
+        func draw(_ layer: CALayer, in ctx: CGContext) {
+            ctx.clear(layer.bounds)
+            guard let current else { return }
+            // Top-down, as the plan's drawing is.
+            ctx.translateBy(x: 0, y: layer.bounds.height)
+            ctx.scaleBy(x: 1, y: -1)
+            MainActor.assumeIsolated {
+                AivaFireflies.draw(ctx, center: CGPoint(x: layer.bounds.midX, y: layer.bounds.midY),
+                                   frame: current, dark: dark)
+            }
+        }
+
+        /// Each frame replaces the last at once, with no fade between them.
+        func action(for layer: CALayer, forKey event: String) -> CAAction? { NSNull() }
     }
 }
