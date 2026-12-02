@@ -453,6 +453,7 @@ final class VoiceKeyCenter: VoiceRecorder {
                      : AivaSettings.shared.enabled ? "Typing" : nil)
         }
         // Drive her light off the mic's loudness, or the HUD waveform off its level.
+        transcriber.wantsLoudness = lightOn ? { AivaLight.shared.hearing } : { false }
         if lightOn {
             levelSink = transcriber.loudness
                 .receive(on: DispatchQueue.main)

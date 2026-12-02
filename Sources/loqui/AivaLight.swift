@@ -169,14 +169,18 @@ struct AivaMicGain {
     static let roomMargin = 6.0
     /// The floor and ceiling never come closer than this, in decibels.
     static let minSpan = 24.0
-    /// While there's sound, the floor creeps up this many decibels a second
-    /// (it drops at once to anything quieter), so it finds the room's noise
-    /// in the gaps between words.
-    static let floorRise = 4.0
+    /// The floor is the quietest tenth of the last two seconds: the room, in
+    /// the gaps between words. A brief dip quieter than the room (a mic
+    /// starting, a moment's dropout) is too short to move it.
+    static let history = 2.0, floorShare = 0.1
+    /// A mic's first moments, often near-silent as it starts, are left out.
+    static let settle = 0.25
     /// Without loud syllables the ceiling comes down this many decibels a
     /// second (it rises at once to anything louder).
     static let ceilingFall = 4.0
 
+    private var recent: [(db: Double, seconds: Double)] = []
+    private var heard = 0.0
     private(set) var floor: Double?
     private(set) var ceiling = -Double.infinity
 
@@ -185,7 +189,13 @@ struct AivaMicGain {
     mutating func level(db: Double, seconds: Double) -> Double {
         guard db > Self.silence else { return 0 }
         let dt = max(0, seconds)
-        let low = min(db, (floor ?? db) + Self.floorRise * dt)
+        heard += dt
+        guard heard > Self.settle else { return 0 }
+        recent.append((db, dt))
+        var kept = recent.reduce(0) { $0 + $1.seconds }
+        while kept > Self.history, recent.count > 1 { kept -= recent.removeFirst().seconds }
+        let sorted = recent.map(\.db).sorted()
+        let low = sorted[Int(Double(sorted.count) * Self.floorShare)]
         floor = low
         ceiling = max(db, ceiling - Self.ceilingFall * dt, low + Self.minSpan)
         let quiet = low + Self.roomMargin
@@ -346,10 +356,14 @@ final class AivaLight {
         changed(from: before, off: event == .off)
     }
 
+    /// True while it listens on screen: only then is the mic's loudness
+    /// measured for it.
+    var hearing: Bool { machine.phase == .listening && window?.isShowing == true }
+
     /// Each mic buffer's loudness while she listens, in decibels, lasting
     /// `seconds`. Ignored unless the light is listening on screen.
     func micLoudness(_ db: Double, seconds: Double) {
-        guard machine.phase == .listening, window?.isShowing == true else { return }
+        guard hearing else { return }
         mic = gain.level(db: db, seconds: seconds)
     }
 

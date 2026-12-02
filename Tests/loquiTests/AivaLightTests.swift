@@ -329,6 +329,7 @@ struct AivaLightTests {
     func noLevelsWhileHidden() {
         let light = AivaLight()
         #expect(light.phase == .gone)
+        #expect(!light.hearing)                 // so the mic's loudness isn't even measured
         light.micLoudness(-20, seconds: 0.02)
         #expect(light.mic == 0)
     }
@@ -382,9 +383,17 @@ struct AivaLightTests {
             let swell = swells(heard(seconds: 10, room: room, voice: room + 35))
             #expect(swell.max()! < 0.1, "room at \(room) dB")
         }
-        // A mic's silent first buffers don't make the room look loud.
-        let start = swells(Array(repeating: -100, count: 10) + heard(seconds: 5, room: -60, voice: -25))
-        #expect(start.max()! < 0.1)
+        // A mic's silent or near-silent first buffers don't make the room look loud.
+        for first in [-100.0, -89] {
+            let start = swells(Array(repeating: first, count: 10) + heard(seconds: 5, room: -60, voice: -25))
+            #expect(start.max()! < 0.1, "first buffers at \(first) dB")
+        }
+        let blip = swells([-89] + heard(seconds: 5, room: -60, voice: -25))
+        #expect(blip.max()! < 0.1)
+        // Nor does a moment's dropout in a pause between his words, once his last word has settled.
+        let words = heard(seconds: 3, room: -60, voice: -25, talkFrom: 0.5)
+        let dropout = swells(words + Array(repeating: -85, count: 5) + heard(seconds: 3, room: -60, voice: -25))
+        #expect(dropout.suffix(2 * 46).max()! < 0.1)
         // He talks for three seconds, then is quiet for eight: the light
         // settles and stays low, however long the quiet.
         let then = swells(heard(seconds: 4, room: -60, voice: -25, talkFrom: 1) + heard(seconds: 8, room: -60, voice: -25))
