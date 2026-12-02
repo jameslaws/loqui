@@ -360,6 +360,39 @@ struct AivaLightTests {
         #expect(AivaVoiceLevels(audio: Data([1, 2, 3]), format: "aac") == nil)
     }
 
+    @Test("SOUND-05: Her voice is measured only while her light can show it")
+    func measuringStops() {
+        let tone = wav((0..<8_000).map { Int16(8_000 * sin(Double($0) * 0.0864)) }, rate: 16_000)
+        func sentence(_ id: String) -> AivaSpeech {
+            AivaSpeech(id: id, index: 0, last: true, text: "Hi.", format: "wav", audio: tone)
+        }
+        // The light is off: nothing is measured.
+        let speaker = AivaSpeaker()
+        speaker.startPlaying = { _, _ in true }
+        speaker.enqueue(sentence("a"))
+        #expect(!speaker.measuringSentence)
+        speaker.interrupt()
+
+        // The sentence can't start playing: its measuring stops with it.
+        let failing = AivaSpeaker()
+        failing.wantsLevel = { true }
+        failing.startPlaying = { _, _ in false }
+        failing.enqueue(sentence("b"))
+        #expect(!failing.measuringSentence)
+
+        // Show Aiva on screen turned off while she speaks: it stops at once.
+        let shared = AivaLink.shared.speaker
+        let (wanted, start) = (shared.wantsLevel, shared.startPlaying)
+        defer { shared.interrupt(); shared.wantsLevel = wanted; shared.startPlaying = start }
+        shared.wantsLevel = { true }
+        shared.startPlaying = { _, _ in true }
+        shared.enqueue(sentence("c"))
+        #expect(shared.measuringSentence)
+        #expect(!AivaLight.shared.allowed)
+        AivaLight.shared.settingsChanged()
+        #expect(!shared.measuringSentence)
+    }
+
     @Test("ORB-12: Over full-screen apps, on the screen in use")
     func everySpaceEveryScreen() {
         let behaviour = AivaLightWindow { _ in nil }.panel.collectionBehavior

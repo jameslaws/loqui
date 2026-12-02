@@ -105,6 +105,10 @@ final class AivaSpeaker: NSObject, AVAudioPlayerDelegate {
     /// Whether anything shows her level (her light); without it, her audio
     /// isn't measured at all.
     var wantsLevel: () -> Bool = { false }
+    /// Starts a sentence playing, after `hold` seconds; false when it can't.
+    var startPlaying: (AVAudioPlayer, TimeInterval) -> Bool = { player, hold in
+        hold > 0 ? player.play(atTime: player.deviceCurrentTime + hold) : player.play()
+    }
 
     private var queue = AivaSpeechQueue()
     private var player: AVAudioPlayer?
@@ -112,6 +116,8 @@ final class AivaSpeaker: NSObject, AVAudioPlayerDelegate {
     /// the sound takes from the player to the speakers.
     private var levels: AivaVoiceLevels?
     private var measuring: Task<Void, Never>?
+    /// Her level is being read, or has been, for the sentence playing now.
+    var measuringSentence: Bool { measuring != nil }
     private var outputDelay: TimeInterval = 0
 
     func enqueue(_ speech: AivaSpeech) { apply(queue.enqueue(speech)) }
@@ -168,15 +174,16 @@ final class AivaSpeaker: NSObject, AVAudioPlayerDelegate {
             }
         }
         let hold = onSentence(speech)
-        if !(hold > 0 ? next.play(atTime: next.deviceCurrentTime + hold) : next.play()) {
+        if !startPlaying(next, hold) {
             player = nil
+            stopMeasuring()
             apply(queue.finished(ok: false, error: "couldn't play the audio"))
         }
     }
 
-    /// The sentence ended or was stopped: drop its levels and any reading
-    /// still under way.
-    private func stopMeasuring() {
+    /// The sentence ended or was stopped, or her light was turned off: drop
+    /// its levels and any reading still under way.
+    func stopMeasuring() {
         measuring?.cancel()
         measuring = nil
         levels = nil

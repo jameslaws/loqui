@@ -327,7 +327,9 @@ final class AivaLight {
 
     /// The settings changed: with either switch off, it goes at once.
     func settingsChanged() {
-        if !allowed { handle(.off) }
+        guard !allowed else { return }
+        handle(.off)
+        AivaLink.shared.speaker.stopMeasuring()     // nothing shows her level now
     }
 
     /// Settings → Preview: one run through where it's set to sit.
