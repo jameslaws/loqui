@@ -239,8 +239,17 @@ struct AivaLightTests {
         #expect(speaking.g > speaking.r && a.r > a.g)       // only the colour changes
     }
 
-    // ORB-10 itself (a real whole-screen recording) is checked by hand on the
-    // MacBook: macOS may capture the window anyway. This only checks Loqui asks.
+    @Test("ORB-10: Hidden in a Zoom meeting or a Zencastr recording")
+    func hiddenOnAir() {
+        #expect(AivaPresence(zoomMeeting: true).onAir)
+        #expect(AivaPresence(zencastrTab: true, micInUse: true).onAir)
+        #expect(!AivaPresence(zencastrTab: true).onAir)            // a Zencastr tab alone isn't recording
+        #expect(!AivaPresence(micInUse: true).onAir)
+        #expect(!AivaPresence().onAir)
+    }
+
+    // Other recordings are judged by James on the MacBook: macOS may capture
+    // the window anyway. This only checks Loqui asks it not to.
     @Test("The light's window asks macOS to leave it out of screen captures")
     func asksToStayOutOfCaptures() {
         #expect(AivaLightWindow { _ in nil }.panel.sharingType == NSWindow.SharingType.none)

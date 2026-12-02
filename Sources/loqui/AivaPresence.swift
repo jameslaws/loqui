@@ -17,6 +17,10 @@ struct AivaPresence: Equatable {
     var zencastrTab = false     // a zencastr.com tab is open in a browser
     var micInUse = false        // another app has the microphone open
 
+    /// A Zoom meeting, or Zencastr recording (its tab open and another app
+    /// on the microphone): her light hides entirely, so it's never in them.
+    var onAir: Bool { zoomMeeting || (zencastrTab && micInUse) }
+
     /// A change worth reporting at once. Idle seconds count up all the time;
     /// they matter when someone comes back (a long idle ends), which is when
     /// the server should stop treating the Mac as away.
@@ -51,6 +55,8 @@ final class AivaPresenceReporter {
 
     private var timer: Timer?
     private var last: AivaPresence?
+    /// The latest sample, every 3 seconds while the link is up; nil while it's down.
+    private(set) var current: AivaPresence?
     private var lastSentAt = Date.distantPast
     private var systemSleeping = false
     private var observers: [NSObjectProtocol] = []
@@ -85,6 +91,7 @@ final class AivaPresenceReporter {
     }
 
     func stop() {
+        current = nil
         timer?.invalidate(); timer = nil
         tabs.stop()
         observers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
@@ -93,6 +100,7 @@ final class AivaPresenceReporter {
 
     private func tick() {
         let now = sample()
+        current = now
         let due = Date().timeIntervalSince(lastSentAt) >= reportEvery
         if last == nil || due || now.differs(from: last!) {
             last = now
