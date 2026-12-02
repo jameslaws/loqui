@@ -61,10 +61,13 @@ struct AivaDuckMix {
     }
 
     /// Which of the aggregate's input buffers is the tap's: Core Audio puts
-    /// the sub-device's own inputs (a headset's microphone) first, then the
-    /// tap. Nil when the input has no buffer past them.
-    static func tapBuffer(inputs: Int, deviceInputStreams: Int) -> Int? {
-        deviceInputStreams < inputs ? deviceInputStreams : nil
+    /// the speakers' own inputs (a headset's microphone) first, then the tap,
+    /// one stream. Nil unless both counts are known and add up exactly; then
+    /// nothing is ducked, so a microphone can never stand in for the music.
+    static func tapBuffer(aggregateInputStreams: Int?, deviceInputStreams: Int?) -> Int? {
+        guard let aggregateInputStreams, let deviceInputStreams,
+              aggregateInputStreams == deviceInputStreams + 1 else { return nil }
+        return deviceInputStreams
     }
 }
 
@@ -146,8 +149,13 @@ final class AivaDucker: AivaDucking {
             return
         }
         aggregate = device
-        let renderer = Renderer(rate: AivaSystem.sampleRate(of: device) ?? 48_000,
-                                deviceInputStreams: AivaSystem.inputStreamCount(of: output))
+        guard let tapBuffer = AivaDuckMix.tapBuffer(aggregateInputStreams: AivaSystem.inputStreamCount(of: device),
+                                                    deviceInputStreams: AivaSystem.inputStreamCount(of: output)) else {
+            voiceKeyLog("Aiva duck: couldn't find the tap among the inputs; not ducking")
+            stop()
+            return
+        }
+        let renderer = Renderer(rate: AivaSystem.sampleRate(of: device) ?? 48_000, tapBuffer: tapBuffer)
         renderer.ducked.store(true, ordering: .relaxed)
         var procID: AudioDeviceIOProcID?
         let made = AudioDeviceCreateIOProcIDWithBlock(&procID, device, nil) { _, input, _, output, _ in
@@ -213,11 +221,11 @@ final class AivaDucker: AivaDucking {
     private final class Renderer: @unchecked Sendable {
         let ducked = Atomic<Bool>(false)
         private var mix: AivaDuckMix
-        private let deviceInputStreams: Int
+        private let tapBuffer: Int
 
-        init(rate: Double, deviceInputStreams: Int) {
+        init(rate: Double, tapBuffer: Int) {
             mix = AivaDuckMix(rate: rate)
-            self.deviceInputStreams = deviceInputStreams
+            self.tapBuffer = tapBuffer
         }
 
         func render(_ input: UnsafePointer<AudioBufferList>, _ output: UnsafeMutablePointer<AudioBufferList>) {
@@ -225,7 +233,7 @@ final class AivaDucker: AivaDucking {
             guard let first = out.first, first.mNumberChannels > 0 else { return }
             let frames = Int(first.mDataByteSize) / MemoryLayout<Float>.size / Int(first.mNumberChannels)
             let inputs = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
-            let tap = AivaDuckMix.tapBuffer(inputs: inputs.count, deviceInputStreams: deviceInputStreams).map { inputs[$0] }
+            let tap = tapBuffer < inputs.count ? inputs[tapBuffer] : nil
             mix.render(tap: tap, into: out, frames: frames, ducked: ducked.load(ordering: .relaxed))
         }
     }
@@ -279,11 +287,12 @@ extension AivaSystem {
         return uid.takeRetainedValue() as String
     }
 
-    /// How many input streams a device has (a headset's microphone is one).
-    static func inputStreamCount(of device: AudioObjectID) -> Int {
+    /// How many input streams a device has (a headset's microphone is one);
+    /// nil when Core Audio can't say.
+    static func inputStreamCount(of device: AudioObjectID) -> Int? {
         var addr = address(kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput)
         var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(device, &addr, 0, nil, &size) == noErr else { return 0 }
+        guard AudioObjectGetPropertyDataSize(device, &addr, 0, nil, &size) == noErr else { return nil }
         return Int(size) / MemoryLayout<AudioStreamID>.size
     }
 

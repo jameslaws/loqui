@@ -84,12 +84,16 @@ struct AivaDuckTests {
 }
 
 extension AivaDuckTests {
-    @Test("DUCK-03: With a headset, the others' sound plays back, never its microphone")
+    @Test("DUCK-03: With a headset, the others' sound plays back, never its microphone; unsure, it doesn't duck")
     func headsetMicrophoneIsNeverPlayed() {
         // A USB headset: the aggregate hands over its microphone first, then the tap.
-        #expect(AivaDuckMix.tapBuffer(inputs: 2, deviceInputStreams: 1) == 1)
-        #expect(AivaDuckMix.tapBuffer(inputs: 1, deviceInputStreams: 0) == 0)
-        #expect(AivaDuckMix.tapBuffer(inputs: 1, deviceInputStreams: 1) == nil)   // no tap buffer: silence
+        #expect(AivaDuckMix.tapBuffer(aggregateInputStreams: 2, deviceInputStreams: 1) == 1)
+        #expect(AivaDuckMix.tapBuffer(aggregateInputStreams: 1, deviceInputStreams: 0) == 0)
+        // A layout it can't be sure of: no duck at all, so the music plays as it is.
+        #expect(AivaDuckMix.tapBuffer(aggregateInputStreams: 2, deviceInputStreams: nil) == nil)
+        #expect(AivaDuckMix.tapBuffer(aggregateInputStreams: nil, deviceInputStreams: 1) == nil)
+        #expect(AivaDuckMix.tapBuffer(aggregateInputStreams: 1, deviceInputStreams: 1) == nil)
+        #expect(AivaDuckMix.tapBuffer(aggregateInputStreams: 3, deviceInputStreams: 1) == nil)
 
         // The same layout through the mix: the tap's tone comes out, the mic's buzz doesn't.
         let frames = 256
@@ -106,7 +110,7 @@ extension AivaDuckTests {
                     inputs[0] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(mic.count), mData: mic.baseAddress)
                     inputs[1] = AudioBuffer(mNumberChannels: 2, mDataByteSize: UInt32(tap.count), mData: tap.baseAddress)
                     to[0] = AudioBuffer(mNumberChannels: 2, mDataByteSize: UInt32(out.count), mData: out.baseAddress)
-                    let pick = AivaDuckMix.tapBuffer(inputs: inputs.count, deviceInputStreams: 1).map { inputs[$0] }
+                    let pick = AivaDuckMix.tapBuffer(aggregateInputStreams: inputs.count, deviceInputStreams: 1).map { inputs[$0] }
                     mix.render(tap: pick, into: to, frames: frames, ducked: false)
                 }
             }
