@@ -18,9 +18,11 @@ struct AivaSpeechQueue {
     private(set) var playing: AivaSpeech?
     private var waiting: [AivaSpeech] = []
     private var closed: Set<String> = []
+    private var started: [String] = []
 
     mutating func enqueue(_ speech: AivaSpeech) -> [Effect] {
         guard !closed.contains(speech.id) else { return [] }
+        if !started.contains(speech.id) { started.append(speech.id) }
         waiting.append(speech)
         return next()
     }
@@ -55,10 +57,8 @@ struct AivaSpeechQueue {
     /// everything, and end each reply in flight.
     mutating func interrupt() -> [Effect] {
         var effects: [Effect] = playing == nil ? [] : [.halt]
-        var ids: [String] = []
-        for speech in [playing].compactMap({ $0 }) + waiting where !ids.contains(speech.id) {
-            ids.append(speech.id)
-        }
+        // A streamed reply remains in flight during gaps between sentences.
+        let ids = started
         playing = nil
         waiting = []
         for id in ids { effects += close(id, ok: false, error: "interrupted") }
@@ -84,7 +84,8 @@ struct AivaSpeechQueue {
     }
 
     private mutating func close(_ id: String, ok: Bool, error: String?) -> [Effect] {
-        closed.insert(id).inserted ? [.done(id: id, ok: ok, error: error)] : []
+        started.removeAll { $0 == id }
+        return closed.insert(id).inserted ? [.done(id: id, ok: ok, error: error)] : []
     }
 }
 

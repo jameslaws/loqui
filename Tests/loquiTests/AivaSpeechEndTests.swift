@@ -48,4 +48,26 @@ struct AivaSpeechEndTests {
         #expect(queue.playing == nil)
         #expect(queue.enqueue(sentence(1, last: true, audio: Data())) == [])
     }
+    @Test("Interrupting between sentences rejects the rest of the reply once")
+    func interruptBetweenSentences() {
+        var queue = AivaSpeechQueue()
+        _ = queue.enqueue(sentence(0))
+        #expect(queue.finished(ok: true) == [])
+        #expect(queue.interrupt() == [.done(id: "reply", ok: false, error: "interrupted")])
+        #expect(queue.enqueue(sentence(1)) == [])
+        #expect(queue.enqueue(sentence(2, last: true, audio: Data())) == [])
+        #expect(queue.interrupt() == [])
+    }
+
+    @Test("Stopping or interrupting with an end marker queued fails once", arguments: [false, true])
+    func cancelWithClosingFrame(interrupt: Bool) {
+        var queue = AivaSpeechQueue()
+        _ = queue.enqueue(sentence(0))
+        _ = queue.enqueue(sentence(1, last: true, audio: Data()))
+        let effects = interrupt ? queue.interrupt() : queue.stop(id: "reply")
+        #expect(effects == [.halt, .done(id: "reply", ok: false, error: interrupt ? "interrupted" : "stopped")])
+        #expect(queue.finished(ok: true) == [])
+        #expect(queue.enqueue(sentence(1, last: true, audio: Data())) == [])
+    }
+
 }
