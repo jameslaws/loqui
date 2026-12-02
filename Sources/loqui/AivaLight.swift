@@ -40,7 +40,7 @@ enum AivaLightEvent: Equatable {
     case notSent                        // nothing said, the other key, or she couldn't be reached
     case answering(channel: String?, replyTo: Int?)   // the link: she started a reply
     case idle(replyTo: Int?)            // the link: that turn is over, after any words she said here
-    case sentence                       // one of her sentences started playing
+    case sentence(first: Bool)          // one of her sentences started playing; `first` of its reply
     case quiet                          // her voice stopped, with nothing more to say
     case linkLost                       // the link dropped: no voice can come now
     case off                            // the Aiva link or the setting was turned off
@@ -62,9 +62,11 @@ struct AivaLightMachine {
 
     private(set) var phase = AivaLightPhase.gone
     private(set) var deadline: Date?
-    /// The message she's answering while the light thinks, once the link says.
-    /// Only that turn's end ends the thinking: an earlier reply's can come late.
-    private var awaiting: Int?
+    /// The Aiva-key message she's working on and hasn't started saying, once
+    /// the link names it. It can arrive while an earlier reply still plays;
+    /// the light thinks for it once that one ends. Only its own turn's end
+    /// counts: an earlier reply's can come late.
+    private(set) var awaiting: Int?
 
     mutating func handle(_ event: AivaLightEvent, at now: Date) {
         switch (event, phase) {
@@ -81,15 +83,18 @@ struct AivaLightMachine {
                 set(.thinking, until: now + Self.patience)
                 awaiting = replyTo
             }
-        case (.idle(let replyTo), .thinking):
+        case (.answering(let channel, let replyTo), .speaking):
+            if channel == "f1" { awaiting = replyTo }       // thinks for it once this reply ends
+        case (.idle(let replyTo), _):
             // Over with nothing said here (failed, or sent elsewhere): it goes.
-            if replyTo != nil, replyTo == awaiting {
-                deadline = min(deadline ?? .distantFuture, now + Self.speechGrace)
-            }
-        case (.sentence, .gone), (.sentence, .thinking), (.sentence, .speaking):
+            guard replyTo != nil, replyTo == awaiting else { break }
+            awaiting = nil
+            if phase == .thinking { deadline = min(deadline ?? .distantFuture, now + Self.speechGrace) }
+        case (.sentence(let first), .gone), (.sentence(let first), .thinking), (.sentence(let first), .speaking):
+            if first { awaiting = nil }                     // the answer it waited for has begun
             set(.speaking, until: now + Self.patience)
         case (.quiet, .speaking):
-            deadline = now + Self.afterLastWord
+            if awaiting != nil { set(.thinking, until: now + Self.patience) } else { deadline = now + Self.afterLastWord }
         case (.linkLost, .thinking):
             set(.gone, until: nil)
         case (.off, _):
@@ -102,20 +107,23 @@ struct AivaLightMachine {
     /// One of her sentences is about to play. Returns how long to hold its
     /// first word: the lead-in when the light wasn't showing (she spoke up on
     /// her own), so the light is there first.
-    mutating func sentenceStarting(at now: Date) -> TimeInterval {
+    mutating func sentenceStarting(first: Bool = true, at now: Date) -> TimeInterval {
         let unprompted = phase == .gone
-        handle(.sentence, at: now)
+        handle(.sentence(first: first), at: now)
         return unprompted ? Self.leadIn : 0
     }
 
     /// Time passes: a passed deadline ends the light.
     mutating func tick(_ now: Date) {
-        if let deadline, now >= deadline { set(.gone, until: nil) }
+        guard let deadline, now >= deadline else { return }
+        // A reply ended just as the next one was named: think for that one.
+        if phase == .speaking, awaiting != nil { set(.thinking, until: now + Self.patience) } else { set(.gone, until: nil) }
     }
 
     private mutating func set(_ phase: AivaLightPhase, until deadline: Date?) {
         self.phase = phase
         self.deadline = deadline
+        if phase == .gone { awaiting = nil }
     }
 }
 
@@ -269,10 +277,10 @@ final class AivaLight {
 
     /// Her sentence is about to play. Returns how long to hold its first word:
     /// the lead-in when she speaks up on her own, so the light is there first.
-    func sentenceStarting() -> TimeInterval {
+    func sentenceStarting(first: Bool) -> TimeInterval {
         guard allowed else { return 0 }
         let before = machine.phase
-        let hold = machine.sentenceStarting(at: Date())
+        let hold = machine.sentenceStarting(first: first, at: Date())
         changed(from: before, off: false)
         return hold
     }

@@ -98,7 +98,7 @@ struct AivaSpeechQueue {
 final class AivaSpeaker: NSObject, AVAudioPlayerDelegate {
     var onDone: (String, Bool, String?) -> Void = { _, _, _ in }
     /// A sentence is about to play; returns how long to hold it first.
-    var onSentence: () -> TimeInterval = { 0 }
+    var onSentence: (AivaSpeech) -> TimeInterval = { _ in 0 }
     /// She has finished: nothing playing and no reply still coming.
     var onQuiet: () -> Void = {}
 
@@ -147,7 +147,7 @@ final class AivaSpeaker: NSObject, AVAudioPlayerDelegate {
         next.delegate = self
         next.isMeteringEnabled = true
         player = next
-        let hold = onSentence()
+        let hold = onSentence(speech)
         if !(hold > 0 ? next.play(atTime: next.deviceCurrentTime + hold) : next.play()) {
             player = nil
             apply(queue.finished(ok: false, error: "couldn't play the audio"))

@@ -122,7 +122,7 @@ final class AivaLink: NSObject, ObservableObject {
         speaker.onDone = { [weak self] id, ok, error in
             self?.send(AivaLinkFrame.done(id: id, ok: ok, error: error))
         }
-        speaker.onSentence = { AivaLight.shared.sentenceStarting() }
+        speaker.onSentence = { AivaLight.shared.sentenceStarting(first: $0.index == 0) }
         speaker.onQuiet = { AivaLight.shared.handle(.quiet) }
         presence.onReport = { [weak self] report in
             self?.send(report.frame)

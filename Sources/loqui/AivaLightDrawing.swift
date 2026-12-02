@@ -158,7 +158,8 @@ enum AivaFireflies {
 // MARK: - The window
 
 /// The light's window: borderless, never takes focus or clicks, on every Space
-/// and over full-screen apps, and left out of screen shares and recordings.
+/// and over full-screen apps, and asks macOS to leave it out of screen captures
+/// (whether a recording honours that is checked on the MacBook, ORB-10).
 /// It draws only while shown.
 @MainActor
 final class AivaLightWindow: NSObject {

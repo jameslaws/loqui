@@ -61,6 +61,29 @@ struct AivaLightTests {
         light.handle(.idle(replyTo: 990), at: at(10.2))     // the turn's end after it changes nothing
         #expect(light.phase == .gone)
 
+        // Her next answer named while this one still plays: once it ends, she
+        // thinks for that one, and an earlier turn's late end doesn't stop it.
+        var overlap = AivaLightMachine()
+        overlap.handle(.answering(channel: "f1", replyTo: 1), at: t0)
+        _ = overlap.sentenceStarting(at: at(1))
+        overlap.handle(.answering(channel: "f1", replyTo: 2), at: at(2))
+        _ = overlap.sentenceStarting(first: false, at: at(3))
+        #expect(overlap.awaiting == 2)
+        overlap.handle(.quiet, at: at(4))
+        overlap.handle(.idle(replyTo: 1), at: at(4.1))
+        overlap.tick(at(6))
+        #expect(overlap.phase == .thinking)
+        #expect(overlap.sentenceStarting(at: at(7)) == 0)   // its first word isn't held back
+        #expect(overlap.phase == .speaking && overlap.awaiting == nil)
+
+        // Named during the second after her last word: it thinks instead of going.
+        var fading = AivaLightMachine()
+        _ = fading.sentenceStarting(at: t0)
+        fading.handle(.quiet, at: at(2))
+        fading.handle(.answering(channel: "f1", replyTo: 3), at: at(2.5))
+        fading.tick(at(3))
+        #expect(fading.phase == .thinking)
+
         // And on screen it scatters away to nothing.
         var mix = AivaLightMix()
         _ = run(&mix, .speaking, seconds: 2, voice: 0.7)
@@ -73,7 +96,7 @@ struct AivaLightTests {
         var light = AivaLightMachine()
         #expect(light.sentenceStarting(at: t0) == 0.4)      // the light fades in, her first word 0.4 s later
         #expect(light.phase == .speaking)
-        #expect(light.sentenceStarting(at: at(3)) == 0)     // the rest follow without a pause
+        #expect(light.sentenceStarting(first: false, at: at(3)) == 0)   // the rest follow without a pause
         light.handle(.quiet, at: at(6))
         light.tick(at(7))
         #expect(light.phase == .gone)
@@ -216,8 +239,10 @@ struct AivaLightTests {
         #expect(speaking.g > speaking.r && a.r > a.g)       // only the colour changes
     }
 
-    @Test("ORB-10: Not in screen shares or recordings")
-    func notInRecordings() {
+    // ORB-10 itself (a real whole-screen recording) is checked by hand on the
+    // MacBook: macOS may capture the window anyway. This only checks Loqui asks.
+    @Test("The light's window asks macOS to leave it out of screen captures")
+    func asksToStayOutOfCaptures() {
         #expect(AivaLightWindow { _ in nil }.panel.sharingType == NSWindow.SharingType.none)
     }
 
