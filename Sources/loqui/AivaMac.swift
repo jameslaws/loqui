@@ -57,22 +57,23 @@ enum AivaMacControl {
         guard let now = output.read() else { return .failure(.init("this Mac's sound output has no volume control")) }
         switch command {
         case .setVolume(let level):
-            let target = clamped(level)
-            guard output.setVolume(target) else { return .failure(.init("the volume couldn't be changed")) }
-            // Unmuted after the volume is set, so it never plays loud first.
-            if target > 0, now.muted, !output.setMuted(false) {
-                return .failure(.init("the sound couldn't be unmuted"))
-            }
+            if let refusal = setVolume(clamped(level), from: now, on: output) { return .failure(refusal) }
         case .changeVolume(let change):
-            guard output.setVolume(clamped(now.volume + change)) else {
-                return .failure(.init("the volume couldn't be changed"))
-            }
+            if let refusal = setVolume(clamped(now.volume + change), from: now, on: output) { return .failure(refusal) }
         case .mute(let on):
             guard output.setMuted(on) else {
                 return .failure(.init(on ? "this sound output can't be muted" : "the sound couldn't be unmuted"))
             }
         }
         return output.read().map { .success($0) } ?? .failure(.init("the volume couldn't be read back"))
+    }
+
+    /// A volume above 0 is meant to be heard, so it also unmutes: after the
+    /// volume is set, so it never plays loud first.
+    private static func setVolume(_ target: Double, from now: AivaSound, on output: AivaSoundOutput) -> AivaRefusal? {
+        guard output.setVolume(target) else { return AivaRefusal("the volume couldn't be changed") }
+        if target > 0, now.muted, !output.setMuted(false) { return AivaRefusal("the sound couldn't be unmuted") }
+        return nil
     }
 
     private static func clamped(_ level: Double) -> Double { min(max(level, 0), 1) }
@@ -142,13 +143,22 @@ struct AivaAppFinder {
     }
 
     let folders: [URL]
+    /// Where an app found in `folders` may really be, once links are
+    /// followed: the folders themselves, and for the standard finder the
+    /// system's own app store, where /Applications/Safari.app points.
+    let realFolders: [URL]
+
+    init(folders: [URL], alsoReal: [URL] = []) {
+        self.folders = folders
+        realFolders = (folders + alsoReal).map { $0.resolvingSymlinksInPath() }
+    }
 
     static var standard: AivaAppFinder {
         AivaAppFinder(folders: [
             URL(fileURLWithPath: "/Applications", isDirectory: true),
             URL(fileURLWithPath: "/System/Applications", isDirectory: true),
             FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications", isDirectory: true),
-        ])
+        ], alsoReal: [URL(fileURLWithPath: "/System/Cryptexes/App/System/Applications", isDirectory: true)])
     }
 
     /// How many folders down to look; app folders are shallow, and this keeps
@@ -169,8 +179,14 @@ struct AivaAppFinder {
                 if walk.level >= Self.depth { walk.skipDescendants() }
                 guard url.pathExtension.lowercased() == "app" else { continue }
                 walk.skipDescendants()   // never an app inside an app
+                // A link (or alias) must lead to a real app inside the app
+                // folders; one leading anywhere else isn't an installed app.
+                let real = url.resolvingSymlinksInPath()
+                var isFolder: ObjCBool = false
+                guard fileManager.fileExists(atPath: real.path, isDirectory: &isFolder), isFolder.boolValue,
+                      realFolders.contains(where: { real.path.hasPrefix($0.path + "/") }) else { continue }
                 let name = url.deletingPathExtension().lastPathComponent
-                if seen.insert(name.lowercased()).inserted { apps.append((name, url)) }
+                if seen.insert(name.lowercased()).inserted { apps.append((name, real)) }
             }
         }
         return apps
@@ -236,6 +252,8 @@ enum AivaAppOpener {
     @MainActor
     static func open(_ said: String, finder: AivaAppFinder = .standard) async -> Outcome {
         let match = await Task.detached { finder.match(said) }.value
+        // The link went off, or time ran out, while it looked: open nothing.
+        guard !Task.isCancelled else { return .failed("stopped before opening") }
         guard case .found(let name, let url) = match else {
             if case .notFound(let close) = match { return .notFound(said: said, close: close) }
             return .notFound(said: said, close: [])
@@ -282,6 +300,8 @@ enum AivaShortcuts {
         guard let list = await runner.run(["list"], limit: .seconds(10)), list.status == 0 else {
             return .failed("Loqui couldn't read the list of Shortcuts.")
         }
+        // The link went off, or time ran out, while the list was read: run nothing.
+        guard !Task.isCancelled else { return .failed("stopped before running") }
         guard list.output.split(whereSeparator: \.isNewline).contains(where: { $0 == name }) else {
             return .notFound("There's no Shortcut called \(name) on this Mac.")
         }
@@ -298,8 +318,23 @@ enum AivaShortcuts {
 }
 
 /// Runs `/usr/bin/shortcuts` directly with an argument list: never a shell.
+/// Returns within its limit plus about a second, whatever the program does:
+/// past the limit, or once the task is cancelled, it's stopped (and killed if
+/// it ignores that), and output still held open by a leftover child isn't
+/// waited for.
 struct AivaProcessRunner: AivaShortcutRunner {
     var program = URL(fileURLWithPath: "/usr/bin/shortcuts")
+    private static let tick: Duration = .milliseconds(50)
+
+    /// What a pipe has delivered so far, filled on Foundation's reading thread.
+    private final class Collected: @unchecked Sendable {
+        private let lock = NSLock()
+        private var data = Data()
+        private var ended = false
+        func add(_ chunk: Data) { lock.withLock { if chunk.isEmpty { ended = true } else { data.append(chunk) } } }
+        var finished: Bool { lock.withLock { ended } }
+        var text: String { lock.withLock { String(decoding: data, as: UTF8.self) } }
+    }
 
     func run(_ arguments: [String], limit: Duration) async -> (status: Int32, output: String, error: String)? {
         let process = Process()
@@ -309,23 +344,37 @@ struct AivaProcessRunner: AivaShortcutRunner {
         process.standardOutput = out
         process.standardError = err
         process.standardInput = FileHandle.nullDevice
-        let finished = AsyncStream<Void> { done in
-            process.terminationHandler = { _ in done.yield(); done.finish() }
+        let output = Collected(), errors = Collected()
+        // Read both pipes as they fill, so a chatty Shortcut can't stall on a full one.
+        out.fileHandleForReading.readabilityHandler = { output.add($0.availableData) }
+        err.fileHandleForReading.readabilityHandler = { errors.add($0.availableData) }
+        defer {
+            out.fileHandleForReading.readabilityHandler = nil
+            err.fileHandleForReading.readabilityHandler = nil
         }
         do { try process.run() } catch { return nil }
-        // Read both pipes as they fill, so a chatty Shortcut can't stall on a full one.
-        async let output = Task.detached { out.fileHandleForReading.readDataToEndOfFile() }.value
-        async let errors = Task.detached { err.fileHandleForReading.readDataToEndOfFile() }.value
-        let stopper = Task { () -> Bool in
-            guard (try? await Task.sleep(for: limit)) != nil else { return false }
-            process.terminate()
-            return true
+
+        var waited: Duration = .zero
+        while process.isRunning {
+            guard waited < limit, (try? await Task.sleep(for: Self.tick)) != nil else {
+                Self.stop(process)
+                return nil
+            }
+            waited += Self.tick
         }
-        for await _ in finished {}
-        stopper.cancel()
-        let timedOut = await stopper.value
-        let (o, e) = await (output, errors)
-        if timedOut { return nil }
-        return (process.terminationStatus, String(decoding: o, as: UTF8.self), String(decoding: e, as: UTF8.self))
+        // A child it left behind can hold the pipes open; give them a second.
+        for _ in 0..<20 where !(output.finished && errors.finished) {
+            guard (try? await Task.sleep(for: Self.tick)) != nil else { break }
+        }
+        return (process.terminationStatus, output.text, errors.text)
+    }
+
+    /// Ask it to stop, then make it, without holding up the answer.
+    private static func stop(_ process: Process) {
+        process.terminate()
+        let pid = process.processIdentifier
+        DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
+            if process.isRunning { kill(pid, SIGKILL) }
+        }
     }
 }

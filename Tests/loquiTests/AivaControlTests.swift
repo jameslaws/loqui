@@ -74,14 +74,16 @@ struct AivaVolumeTests {
         #expect(abs((run(.changeVolume(-0.1), FakeOutput(0.5))?.volume ?? 0) - 0.4) < 0.0001)
     }
 
-    @Test("Setting a level above 0 unmutes, after the volume is set; a level of 0 leaves mute alone")
+    @Test("A level or change ending above 0 unmutes, after the volume is set; ending at 0 leaves mute alone")
     func unmute() {
         let muted = FakeOutput(0.8, muted: true)
         #expect(run(.setVolume(0.3), muted) == AivaSound(volume: 0.3, muted: false))
         #expect(muted.log == ["volume 0.3", "unmute"])   // never loud first
 
         #expect(run(.setVolume(0), FakeOutput(0.8, muted: true)) == AivaSound(volume: 0, muted: true))
-        #expect(run(.changeVolume(0.1), FakeOutput(0.5, muted: true))?.muted == true)
+        // HOME-CONTROL, board #124323: a change that ends above 0 unmutes too.
+        #expect(run(.changeVolume(0.1), FakeOutput(0.5, muted: true)) == AivaSound(volume: 0.6, muted: false))
+        #expect(run(.changeVolume(-0.5), FakeOutput(0.2, muted: true))?.muted == true)
     }
 
     @Test("Mute and unmute answer with the volume and whether it's muted")
@@ -131,6 +133,12 @@ struct AivaAppFinderTests {
         }
         try make(system.appendingPathComponent("Safari.app"))   // the same name twice: the first folder wins
         try make(system.appendingPathComponent("Calculator.app"))
+        // Links: one leads outside every app folder, one to an app in another app folder.
+        let outside = root.appendingPathComponent("Outside/Escape.app")
+        try make(outside)
+        try FileManager.default.createSymbolicLink(at: apps.appendingPathComponent("Escape.app"), withDestinationURL: outside)
+        try FileManager.default.createSymbolicLink(at: apps.appendingPathComponent("Sums.app"),
+                                                   withDestinationURL: system.appendingPathComponent("Calculator.app"))
         finder = AivaAppFinder(folders: [apps, system])
     }
 
@@ -176,6 +184,15 @@ struct AivaAppFinderTests {
         #expect(close("../Safari") == [])
         #expect(close("") == [])
         #expect(close("Hidden Helper") == [])
+    }
+
+    @Test("A link named like an app opens only if it leads to an app inside the app folders")
+    func links() {
+        #expect(close("Escape") == [])
+        #expect(found("Sums") == "Sums")
+        if case .found(_, let url) = finder.match("Sums") {
+            #expect(url.lastPathComponent == "Calculator.app")   // opened as what it really is
+        }
     }
 
     @Test("Not found answers not_found with the close names in matches")
@@ -230,6 +247,22 @@ struct AivaShortcutTests {
             }
         }
         #expect(runner.runs.isEmpty)
+    }
+
+    @Test("If the link goes off while the list is read, the Shortcut never runs")
+    func linkOffDuringList() async {
+        final class CancelDuringList: AivaShortcutRunner, @unchecked Sendable {
+            var runs: [[String]] = []
+            func run(_ arguments: [String], limit: Duration) async -> (status: Int32, output: String, error: String)? {
+                runs.append(arguments)
+                withUnsafeCurrentTask { $0?.cancel() }   // the link is turned off right now
+                return (0, "Set Default Scene\n", "")
+            }
+        }
+        let runner = CancelDuringList()
+        let outcome = await Task { await AivaShortcuts.run("Set Default Scene", runner: runner) }.value
+        #expect(runner.runs == [["list"]])
+        guard case .failed = outcome else { Issue.record("expected failed"); return }
     }
 
     @Test("A name that isn't one of his Shortcuts is not_found and doesn't run; a failure says why")
@@ -522,5 +555,83 @@ struct AivaProcessRunnerTests {
     func stops() async {
         let sleep = AivaProcessRunner(program: URL(fileURLWithPath: "/bin/sleep"))
         #expect(await sleep.run(["30"], limit: .milliseconds(200)) == nil)
+    }
+
+    // Stand-ins run through /bin/sh here only to misbehave on purpose.
+    @Test("A run that ignores being stopped still returns", .timeLimit(.minutes(1)))
+    func ignoresStop() async {
+        let stubborn = AivaProcessRunner(program: URL(fileURLWithPath: "/bin/sh"))
+        #expect(await stubborn.run(["-c", "trap '' TERM; sleep 10"], limit: .milliseconds(200)) == nil)
+    }
+
+    @Test("A child left holding the output doesn't hold up the answer", .timeLimit(.minutes(1)))
+    func leftoverChild() async {
+        let leaver = AivaProcessRunner(program: URL(fileURLWithPath: "/bin/sh"))
+        let result = await leaver.run(["-c", "sleep 10 & echo done"], limit: .seconds(30))
+        #expect(result?.status == 0)
+        #expect(result?.output == "done\n")
+    }
+
+    @Test("Cancelling a run (the link going off) stops it at once", .timeLimit(.minutes(1)))
+    func cancelled() async {
+        let sleep = AivaProcessRunner(program: URL(fileURLWithPath: "/bin/sleep"))
+        let run = Task { await sleep.run(["30"], limit: .seconds(30)) }
+        run.cancel()
+        #expect(await run.value == nil)
+    }
+}
+
+/// Commands that await something are answered once and in time, and not at
+/// all once the link is down.
+@MainActor
+struct AivaActionsTests {
+    @MainActor
+    private final class Rig {
+        var sent: [[String: Any]] = []
+        var timeUp = false
+        lazy var actions = AivaActions(
+            send: { [weak self] in self?.sent.append($0) },
+            wait: { [weak self] _ in if self?.timeUp != true { try await Task.sleep(for: .seconds(3600)) } })
+    }
+
+    @Test("A command answers with its own answer, once")
+    func answers() async {
+        let rig = Rig()
+        rig.actions.run("1", within: .seconds(28), late: "late") { ["type": "done", "id": "1", "ok": true] }
+        while rig.sent.isEmpty { await Task.yield() }
+        #expect(rig.sent.count == 1 && rig.sent[0]["ok"] as? Bool == true)
+        #expect(rig.actions.count == 0)
+    }
+
+    @Test("A stalled command (an app that never opens) answers failed when its time is up; the late answer is dropped")
+    func stalled() async {
+        let rig = Rig()
+        rig.timeUp = true
+        var ended = false
+        rig.actions.run("1", within: .seconds(28), late: "The app didn't open in time.") {
+            try? await Task.sleep(for: .seconds(3600))
+            ended = true
+            return ["type": "done", "id": "1", "ok": true]
+        }
+        while !ended { await Task.yield() }
+        #expect(rig.sent.count == 1)
+        #expect(rig.sent.first?["ok"] as? Bool == false && rig.sent.first?["result"] as? String == "failed")
+        #expect(rig.sent.first?["error"] as? String == "The app didn't open in time.")
+    }
+
+    @Test("Turning the link off cancels what's underway and answers nothing")
+    func linkOff() async {
+        let rig = Rig()
+        var ended = false, sawCancel = false
+        rig.actions.run("1", within: .seconds(58), late: "late") {
+            try? await Task.sleep(for: .seconds(3600))
+            sawCancel = Task.isCancelled
+            ended = true
+            return ["type": "done", "id": "1", "ok": true]
+        }
+        rig.actions.cancelAll()
+        while !ended { await Task.yield() }
+        #expect(sawCancel)
+        #expect(rig.sent.isEmpty)
     }
 }

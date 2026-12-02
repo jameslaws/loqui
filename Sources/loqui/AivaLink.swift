@@ -145,6 +145,68 @@ enum AivaLinkFrame {
     }
 }
 
+// MARK: - Commands that take a while
+
+/// Runs the commands that await something (opening an app, a Shortcut), so
+/// each is answered exactly once and in time: with its own answer, or with
+/// `failed` once its limit passes (a late answer is dropped). When the link
+/// goes down, every one still running is cancelled and nothing is answered.
+@MainActor
+final class AivaActions {
+    private final class Running {
+        var answered = false
+        var work: Task<Void, Never>?
+        var timer: Task<Void, Never>?
+    }
+
+    private let send: ([String: Any]) -> Void
+    private let wait: (Duration) async throws -> Void
+    private var running: [String: Running] = [:]
+
+    init(send: @escaping ([String: Any]) -> Void,
+         wait: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+        self.send = send
+        self.wait = wait
+    }
+
+    var count: Int { running.count }
+
+    func run(_ id: String, within limit: Duration, late: String,
+             _ work: @escaping @MainActor () async -> [String: Any]) {
+        guard running[id] == nil else { return }   // the same command twice: it's already underway
+        let entry = Running()
+        running[id] = entry
+        entry.work = Task { [weak self] in
+            let frame = await work()
+            guard !Task.isCancelled else { return }
+            self?.answer(id, entry, frame)
+        }
+        entry.timer = Task { [weak self, wait] in
+            guard (try? await wait(limit)) != nil, !Task.isCancelled else { return }
+            entry.work?.cancel()
+            self?.answer(id, entry, AivaLinkFrame.done(id: id, ok: false, error: late, result: "failed"))
+        }
+    }
+
+    /// The link went down: stop everything, answer nothing.
+    func cancelAll() {
+        for entry in running.values {
+            entry.answered = true
+            entry.work?.cancel()
+            entry.timer?.cancel()
+        }
+        running = [:]
+    }
+
+    private func answer(_ id: String, _ entry: Running, _ frame: [String: Any]) {
+        guard !entry.answered else { return }
+        entry.answered = true
+        entry.timer?.cancel()
+        if running[id] === entry { running[id] = nil }
+        send(frame)
+    }
+}
+
 // MARK: - The link
 
 /// Keeps the one connection to Aiva while the link is on and this Mac is
@@ -174,6 +236,7 @@ final class AivaLink: NSObject, ObservableObject {
     private var watchdog: Timer?
     private var sleepObservers: [NSObjectProtocol] = []
     private var home: AivaHomeRelay?
+    private lazy var actions = AivaActions(send: { [weak self] in self?.send($0) })
 
     override private init() {
         super.init()
@@ -251,6 +314,7 @@ final class AivaLink: NSObject, ObservableObject {
         speaker.interrupt()
         home?.reset()
         home = nil
+        actions.cancelAll()
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         session?.invalidateAndCancel()
@@ -288,17 +352,17 @@ final class AivaLink: NSObject, ObservableObject {
             let result = AivaOpener.open(url: url, path: path)
             send(AivaLinkFrame.done(id: id, ok: result == nil, error: result))
         case .openApp(let id, let name):
-            Task { @MainActor in
-                let outcome = await AivaAppOpener.open(name)
-                self.send(AivaLinkFrame.done(id: id, app: outcome))
+            actions.run(id, within: .seconds(28), late: "The app didn't open in time.") {
+                AivaLinkFrame.done(id: id, app: await AivaAppOpener.open(name))
             }
         case .mac(let id, let command):
             send(AivaLinkFrame.done(id: id, sound: AivaMacControl.run(command, on: AivaCoreAudioOutput())))
         case .home(let id, let frame):
             if let home { home.relay(id: id, frame: frame) }
         case .runShortcut(let id, let name):
-            Task { @MainActor in
-                self.send(AivaLinkFrame.done(id: id, shortcut: await AivaShortcuts.run(name)))
+            // The server waits 60 seconds for a Shortcut.
+            actions.run(id, within: .seconds(58), late: "The Shortcut didn't finish in time.") {
+                AivaLinkFrame.done(id: id, shortcut: await AivaShortcuts.run(name))
             }
         case .turn(let turn):
             AivaLight.shared.handle(turn.answering
