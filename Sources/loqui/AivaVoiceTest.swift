@@ -24,7 +24,15 @@ final class AivaVoiceTest: ObservableObject {
         return AivaVoiceTest.sampleRequest(server: settings.serverURL, key: key)
     }
     /// The network, faked in tests.
-    var fetch: (URLRequest) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(for: $0) }
+    var fetch: @Sendable (URLRequest) async throws -> (Data, URLResponse) = { try await AivaVoiceTest.session.data(for: $0) }
+    /// The longest her sample may take to arrive in full, however it trickles in.
+    var limit: Duration = .seconds(20)
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 15
+        configuration.timeoutIntervalForResource = 20
+        return URLSession(configuration: configuration)
+    }()
     /// Her last sentence on this Mac, when the server can't be reached.
     var lastSentence: () -> AivaVoiceSound? = { AivaLink.shared.speaker.lastSound }
     /// The sample being fetched and started, for tests to wait on.
@@ -75,7 +83,7 @@ final class AivaVoiceTest: ObservableObject {
     func herVoice() async -> AivaVoiceSound? {
         if let request = request() {
             do {
-                let (data, response) = try await fetch(request)
+                let (data, response) = try await Self.within(limit) { [fetch] in try await fetch(request) }
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 if status == 200 {
                     let format = Self.format(of: response.mimeType)
@@ -91,6 +99,18 @@ final class AivaVoiceTest: ObservableObject {
             }
         }
         return lastSentence()
+    }
+
+    /// The fetch, or a timeout once `limit` has passed, whichever comes first.
+    nonisolated static func within(_ limit: Duration,
+                                   _ fetch: @escaping @Sendable () async throws -> (Data, URLResponse)) async throws -> (Data, URLResponse) {
+        try await withThrowingTaskGroup(of: (Data, URLResponse)?.self) { group in
+            group.addTask { try await fetch() }
+            group.addTask { try await Task.sleep(for: limit); return nil }
+            defer { group.cancelAll() }
+            guard let first = try await group.next(), let answer = first else { throw URLError(.timedOut) }
+            return answer
+        }
     }
 
     /// `GET /api/assistant/voice-sample`, signed by this Mac's key.

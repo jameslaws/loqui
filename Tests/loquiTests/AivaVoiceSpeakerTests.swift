@@ -246,50 +246,54 @@ extension AivaVoiceSpeakerTests {
         let hers = wav((0..<rate / 2).map { pcm16(Float(0.2 * sin(Double($0) * 2 * .pi * 210 / Double(rate)))) }, rate: rate)
         let server = try #require(URL(string: "http://aiva.test:5060"))
         let key = AivaDeviceKey(software: .init())
-        var asked: [URLRequest] = []
-        var answer: Result<(Data, Int), Error> = .success((hers, 200))
+        let net = FakeNetwork(answer: .success((hers, 200)))
 
         let output = FakeVoiceOutput()
         let test = AivaVoiceTest()
         test.output = output
         test.request = { AivaVoiceTest.sampleRequest(server: server, key: key) }
-        test.fetch = { request in
-            asked.append(request)
-            let (data, status) = try answer.get()
-            return (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
-                                          headerFields: ["Content-Type": "audio/wav"])!)
-        }
+        test.fetch = { try net.fetch($0) }
         let last = AivaVoiceSound(rate: 24_000, channels: [[Float](repeating: 0.05, count: 1_200)])
         test.lastSentence = { last }
 
         // Her sample from the server, asked for with this Mac's signature, through her chain.
         test.play(AivaVoiceSetting())
         await test.starting?.value
+        let asked = net.asked
         #expect(asked.count == 1)
-        #expect(asked[0].httpMethod == "GET" && asked[0].url?.path == "/api/assistant/voice-sample")
-        #expect(asked[0].value(forHTTPHeaderField: "Authorization")?.hasPrefix("AivaSig ") == true)
+        #expect(asked.first?.httpMethod == "GET" && asked.first?.url?.path == "/api/assistant/voice-sample")
+        #expect(asked.first?.value(forHTTPHeaderField: "Authorization")?.hasPrefix("AivaSig ") == true)
         let made = try #require(AivaVoiceSound(audio: hers, format: "wav"))
         #expect(output.played.last?.channels == made.channels)
         output.finish()
 
         // The server refuses, or can't be reached: her last sentence instead.
-        answer = .success((Data(), 503))
+        net.answer = .success((Data(), 503))
         test.play(AivaVoiceSetting())
         await test.starting?.value
         #expect(output.played.last?.channels == last.channels)
         output.finish()
-        answer = .failure(URLError(.cannotConnectToHost))
+        net.answer = .failure(URLError(.cannotConnectToHost))
         test.play(AivaVoiceSetting())
         await test.starting?.value
         #expect(output.played.last?.channels == last.channels)
         output.finish()
 
-        // Neither: nothing plays, and it says why.
-        test.lastSentence = { nil }
+        // A sample that trickles in and never finishes: given up at the limit, her last sentence instead.
         let before = output.played.count
+        test.limit = .milliseconds(50)
+        test.fetch = { _ in try await Task.sleep(for: .seconds(3_600)); throw URLError(.timedOut) }
         test.play(AivaVoiceSetting())
         await test.starting?.value
-        #expect(output.played.count == before && !test.playing)
+        #expect(output.played.count == before + 1 && output.played.last?.channels == last.channels)
+        output.finish()
+
+        // Neither: nothing plays, and it says why.
+        test.lastSentence = { nil }
+        let none = output.played.count
+        test.play(AivaVoiceSetting())
+        await test.starting?.value
+        #expect(output.played.count == none && !test.playing)
         #expect(test.problem?.hasPrefix("Couldn’t get her voice from Aiva") == true)
     }
 
@@ -304,5 +308,26 @@ extension AivaVoiceSpeakerTests {
         await speaker.starting?.value
         #expect(speaker.lastSound?.channels == output.played.first?.channels)
         speaker.interrupt()
+    }
+}
+
+/// Her server, as Test voice sees it: records what's asked and answers as told.
+private final class FakeNetwork: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _asked: [URLRequest] = []
+    private var _answer: Result<(Data, Int), Error>
+    init(answer: Result<(Data, Int), Error>) { _answer = answer }
+
+    var asked: [URLRequest] { lock.withLock { _asked } }
+    var answer: Result<(Data, Int), Error> {
+        get { lock.withLock { _answer } }
+        set { lock.withLock { _answer = newValue } }
+    }
+
+    func fetch(_ request: URLRequest) throws -> (Data, URLResponse) {
+        let answer = lock.withLock { _asked.append(request); return _answer }
+        let (data, status) = try answer.get()
+        return (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
+                                      headerFields: ["Content-Type": "audio/wav"])!)
     }
 }
