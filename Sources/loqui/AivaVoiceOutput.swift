@@ -138,8 +138,8 @@ final class AivaVoiceEngine: AivaVoiceOutput {
         delay = AivaSystem.outputLatency(of: route.device?.id)
         changes = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.restart("output changed while she spoke") }
+        ) { [weak self, weak engine] _ in
+            MainActor.assumeIsolated { self?.configurationChanged(engine) }
         }
         if let device = route.device {
             stopWatchingDevice = AivaSystem.watchGone(device.id) { [weak self] in
@@ -186,8 +186,22 @@ final class AivaVoiceEngine: AivaVoiceOutput {
     /// The output changed (or her speaker did) and the engine stopped. Start
     /// again on the right output, from what you last heard; drop the sentence
     /// if that fails.
+    /// The engine says its output changed. Pointed at a speaker the Mac isn't
+    /// playing through (the MacBook's, with the Mac on AirPlay), it says so
+    /// once just after it starts and plays on; starting over then would set
+    /// it off again, chopping her into pieces. Only an engine that really
+    /// stopped (headphones in, a different output) starts over.
+    private func configurationChanged(_ changed: AVAudioEngine?) {
+        guard let changed, changed === engine, !changed.isRunning else { return }
+        restart("output changed while she spoke")
+    }
+
+    /// Times she started over mid-sentence on another output, since launch.
+    private(set) var restarts = 0
+
     private func restart(_ why: String) {
         guard let current = playing else { tearDown(); return }
+        restarts += 1
         voiceKeyLog("Aiva: \(why); carrying on")
         let rendered = AVAudioTime.seconds(forHostTime: mach_absolute_time() &- min(current.startsAt, mach_absolute_time()))
         let resume = max(0, current.from + rendered - delay)
