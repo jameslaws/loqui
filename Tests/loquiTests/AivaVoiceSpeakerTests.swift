@@ -217,13 +217,16 @@ private func loudness(_ samples: [Float]) -> Double {
 }
 
 extension AivaVoiceSpeakerTests {
-    /// On a Mac with a speaker the Mac isn't playing through (a MacBook on
-    /// AirPlay), play a second of silence there at volume 0, as Test voice and
-    /// her replies do. Macs with one output, like CI's, have nothing to check.
+    /// On a Mac whose own speakers aren't what the Mac is playing through (a
+    /// MacBook on AirPlay), play a second of silence on them at volume 0, as
+    /// Test voice and her replies do. Elsewhere, CI included, there's nothing to check.
     @Test("SPEAKER-09: On a speaker the Mac isn't using, she plays straight through without starting over")
     func noStartingOverOnAnotherSpeaker() async throws {
-        let others = AivaSystem.outputDevices().filter { $0.id != AivaSystem.defaultOutputDevice() && !$0.isLoquis }
-        guard let other = others.first(where: \.isMacSpeakers) ?? others.first else { return }
+        // Only the Mac's own speakers: the case this guards. A build machine's
+        // virtual outputs may not play at all, which says nothing about her.
+        guard let other = AivaSystem.outputDevices().first(where: {
+            $0.isMacSpeakers && $0.id != AivaSystem.defaultOutputDevice()
+        }) else { return }
         let engine = AivaVoiceEngine()
         engine.use(AivaVoiceSetting(place: .device(uid: other.uid, name: other.name), volume: 0))
         let silence = AivaVoiceSound(rate: 22_050, channels: [[Float](repeating: 0, count: 22_050)])
