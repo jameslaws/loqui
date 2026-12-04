@@ -6,6 +6,8 @@ struct AivaSettingsView: View {
     @ObservedObject private var link = AivaLink.shared
     @ObservedObject private var aivaKey = ShortcutStore.aiva
     @ObservedObject private var dictationKey = ShortcutStore.shared
+    @ObservedObject private var voiceTest = AivaVoiceTest.shared
+    @StateObject private var outputs = AivaOutputList()
     @State private var code = ""
     @State private var working = false
     @State private var message: String?
@@ -69,6 +71,43 @@ struct AivaSettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
+                Section("Her voice") {
+                    Picker("Speaker", selection: $settings.voice.place) {
+                        Text(outputs.speakers?.name ?? "The Mac’s speakers (not available now)")
+                            .tag(AivaVoicePlace.macSpeakers)
+                        Text("Same as the Mac").tag(AivaVoicePlace.sameAsMac)
+                        if !outputs.others.isEmpty || missingChoice != nil { Divider() }
+                        ForEach(outputs.others, id: \.uid) { device in
+                            Text(device.name).tag(AivaVoicePlace.device(uid: device.uid, name: device.name))
+                        }
+                        if let missingChoice {
+                            Text("\(missingChoice) (not connected)").tag(settings.voice.place)
+                        }
+                    }
+                    LabeledContent("Volume") {
+                        HStack(spacing: 8) {
+                            Image(systemName: "speaker.fill").foregroundStyle(.secondary).accessibilityHidden(true)
+                            Slider(value: $settings.voice.volume, in: 0...1)
+                                .accessibilityLabel("Her volume")
+                                .accessibilityValue(volumeText)
+                            Image(systemName: "speaker.wave.3.fill").foregroundStyle(.secondary).accessibilityHidden(true)
+                            Text(volumeText).monospacedDigit().foregroundStyle(.secondary)
+                                .frame(width: 40, alignment: .trailing)
+                        }
+                    }
+                    LabeledContent("Hear it once") {
+                        Button(voiceTest.playing ? "Playing…" : "Test voice") { voiceTest.play(settings.voice) }
+                            .disabled(voiceTest.playing)
+                    }
+                    if let problem = voiceTest.problem {
+                        Text(problem).font(.caption).foregroundStyle(.orange)
+                    }
+                    Text("She speaks on this speaker at her own volume. The Mac’s sound output, its volume and whatever is playing stay as they are; other sound still goes quieter while she speaks. If this speaker isn’t the one the Mac is playing through, it’s unmuted and set to a steady level while she speaks, then put back. If this speaker isn’t there (the lid closed, unplugged), she speaks wherever the Mac’s sound goes. Test voice plays a short line in a Mac voice at this volume on this speaker.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .onAppear { outputs.start() }
+                .onDisappear { outputs.stop() }
+
                 Section("What Aiva gets") {
                     Text("Only the words you say with the Aiva key (heard on this Mac; the sound never leaves it), and whether you're at this Mac: awake, locked, screensaver, how long since you last typed or moved the mouse, sound muted and volume, a Zoom meeting, a zencastr.com tab open, and whether another app is using the microphone. Never your dictation, what's on screen, or which sites you visit.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -77,6 +116,15 @@ struct AivaSettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 520)
+    }
+
+    private var volumeText: String { "\(Int((settings.voice.volume * 100).rounded()))%" }
+
+    /// The chosen speaker's name while it isn't connected, so the choice still shows.
+    private var missingChoice: String? {
+        guard case .device(let uid, let name) = settings.voice.place,
+              !outputs.others.contains(where: { $0.uid == uid }) else { return nil }
+        return name
     }
 
     private var statusText: String {
@@ -117,5 +165,32 @@ struct AivaSettingsView: View {
             }
             working = false
         }
+    }
+}
+
+/// The Mac's outputs, kept up to date while Settings shows them.
+@MainActor
+final class AivaOutputList: ObservableObject {
+    @Published private(set) var speakers: AivaOutputDevice?
+    @Published private(set) var others: [AivaOutputDevice] = []
+    private var stopWatching: (() -> Void)?
+
+    init() { refresh() }
+
+    func start() {
+        refresh()
+        guard stopWatching == nil else { return }
+        stopWatching = AivaSystem.watchDevices { [weak self] in self?.refresh() }
+    }
+
+    func stop() {
+        stopWatching?()
+        stopWatching = nil
+    }
+
+    private func refresh() {
+        let all = AivaSystem.outputDevices()
+        speakers = all.first(where: \.isMacSpeakers)
+        others = AivaVoiceRoute.others(all)
     }
 }

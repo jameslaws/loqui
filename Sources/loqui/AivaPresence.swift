@@ -180,12 +180,13 @@ enum AivaSystem {
         return (muted != 0, volume.map { Double($0) })
     }
 
-    /// How long sound takes from an app to the default output's speakers,
-    /// as the device reports it: long for Bluetooth headphones, short for
-    /// the built-in speakers. 0 when it can't be read.
-    static func outputLatency() -> TimeInterval {
+    /// How long sound takes from an app to a device's speakers (the default
+    /// output's when none is named), as the device reports it: long for
+    /// Bluetooth headphones and AirPlay, short for the built-in speakers. 0
+    /// when it can't be read.
+    static func outputLatency(of named: AudioObjectID? = nil) -> TimeInterval {
         let system = AudioObjectID(kAudioObjectSystemObject)
-        guard let device = read(system, address(kAudioHardwarePropertyDefaultOutputDevice), AudioDeviceID(0)),
+        guard let device = named ?? read(system, address(kAudioHardwarePropertyDefaultOutputDevice), AudioDeviceID(0)),
               device != 0,
               let rate = read(device, address(kAudioDevicePropertyNominalSampleRate), Float64(0)), rate > 0
         else { return 0 }
@@ -201,7 +202,14 @@ enum AivaSystem {
                 frames += Double(read(ids[0], address(kAudioStreamPropertyLatency), UInt32(0)) ?? 0)
             }
         }
-        return min(0.5, frames / rate)
+        return latency(frames: frames, rate: rate)
+    }
+
+    /// Frames of delay as seconds. AirPlay speakers report about two seconds,
+    /// and that's kept; only a nonsense reading is cut to 5 seconds.
+    static func latency(frames: Double, rate: Double) -> TimeInterval {
+        guard rate > 0, frames > 0 else { return 0 }
+        return min(5, frames / rate)
     }
 
     /// Whether any app other than Loqui has a microphone open. Core Audio

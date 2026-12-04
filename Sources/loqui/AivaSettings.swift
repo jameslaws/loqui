@@ -14,10 +14,13 @@ final class AivaSettings: ObservableObject {
     nonisolated static let linkedKeyIdKey = "loqui.aiva.linkedKeyId"
     nonisolated static let showLightKey = "loqui.aiva.showLight"
     nonisolated static let lightPlaceKey = "loqui.aiva.lightPlace"
+    nonisolated static let voicePlaceKey = "loqui.aiva.voicePlace"
+    nonisolated static let voiceVolumeKey = "loqui.aiva.voiceVolume"
 
     @Published var enabled: Bool {
         didSet {
             UserDefaults.standard.set(enabled, forKey: Self.enabledKey)
+            if !enabled { AivaVoiceTest.shared.stop() }
             AivaLink.shared.refresh()
             AivaLight.shared.settingsChanged()
         }
@@ -34,6 +37,14 @@ final class AivaSettings: ObservableObject {
 
     @Published var lightPlace: AivaLightPlace {
         didSet { UserDefaults.standard.set(lightPlace.rawValue, forKey: Self.lightPlaceKey) }
+    }
+
+    /// Her speaker and her own volume. Each change reaches her voice at once.
+    @Published var voice: AivaVoiceSetting {
+        didSet {
+            Self.save(voice, to: .standard)
+            AivaLink.shared.speaker.use(voice)
+        }
     }
 
     @Published var server: String {
@@ -58,6 +69,7 @@ final class AivaSettings: ObservableObject {
         enabled = defaults.bool(forKey: Self.enabledKey)
         server = defaults.string(forKey: Self.serverKey) ?? ""
         (showLight, lightPlace) = Self.lightChoices(defaults)
+        voice = Self.voiceChoices(defaults)
         let saved = defaults.string(forKey: Self.linkedKeyIdKey)
         linkedKeyId = saved != nil && AivaDeviceKey.load()?.keyId == saved ? saved : nil
     }
@@ -66,6 +78,22 @@ final class AivaSettings: ObservableObject {
     nonisolated static func lightChoices(_ defaults: UserDefaults) -> (show: Bool, place: AivaLightPlace) {
         (defaults.object(forKey: showLightKey) as? Bool ?? true,
          defaults.string(forKey: lightPlaceKey).flatMap(AivaLightPlace.init) ?? .aboveDock)
+    }
+
+    /// Speaker and Volume, as saved: the Mac's speakers at 70% until changed.
+    nonisolated static func voiceChoices(_ defaults: UserDefaults) -> AivaVoiceSetting {
+        var setting = AivaVoiceSetting()
+        if let saved = defaults.data(forKey: voicePlaceKey),
+           let place = try? JSONDecoder().decode(AivaVoicePlace.self, from: saved) { setting.place = place }
+        if let volume = defaults.object(forKey: voiceVolumeKey) as? Double, (0...1).contains(volume) {
+            setting.volume = volume
+        }
+        return setting
+    }
+
+    nonisolated static func save(_ voice: AivaVoiceSetting, to defaults: UserDefaults) {
+        defaults.set(try? JSONEncoder().encode(voice.place), forKey: voicePlaceKey)
+        defaults.set(voice.volume, forKey: voiceVolumeKey)
     }
 
     var serverURL: URL? { Self.normalize(server) }
