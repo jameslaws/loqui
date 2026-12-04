@@ -213,3 +213,26 @@ extension AivaDuckTests {
 private func loudness(_ samples: [Float]) -> Double {
     (samples.reduce(0.0) { $0 + Double($1 * $1) } / Double(samples.count)).squareRoot()
 }
+
+extension AivaVoiceSpeakerTests {
+    /// On a Mac with a speaker the Mac isn't playing through (a MacBook on
+    /// AirPlay), play a second of silence there at volume 0, as Test voice and
+    /// her replies do. Macs with one output, like CI's, have nothing to check.
+    @Test("SPEAKER-09: On a speaker the Mac isn't using, she plays straight through without starting over")
+    func noStartingOverOnAnotherSpeaker() async throws {
+        let others = AivaSystem.outputDevices().filter { $0.id != AivaSystem.defaultOutputDevice() && !$0.isLoquis }
+        guard let other = others.first(where: \.isMacSpeakers) ?? others.first else { return }
+        let engine = AivaVoiceEngine()
+        engine.use(AivaVoiceSetting(place: .device(uid: other.uid, name: other.name), volume: 0))
+        let silence = AivaVoiceSound(rate: 22_050, channels: [[Float](repeating: 0, count: 22_050)])
+        let ended: Bool = await withCheckedContinuation { done in
+            if !engine.play(silence, after: 0, ended: { done.resume(returning: $0) }) { done.resume(returning: false) }
+        }
+        #expect(ended)
+        // Before the fix the engine's own "changed" note set off a new start,
+        // which set off another, all through the sentence. A real change (rare,
+        // like the speaker waking from cold) may start over once.
+        #expect(engine.restarts <= 1, "started over \(engine.restarts) times on \(other.name)")
+        engine.close()
+    }
+}
