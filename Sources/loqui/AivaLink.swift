@@ -246,6 +246,7 @@ final class AivaLink: NSObject, ObservableObject {
         speaker.onSentence = { AivaLight.shared.sentenceStarting(first: $0.index == 0) }
         speaker.onQuiet = { AivaLight.shared.handle(.quiet) }
         speaker.wantsLevel = { AivaLight.shared.allowed }
+        speaker.use(AivaSettings.shared.voice)
         presence.onReport = { [weak self] report in
             self?.send(report.frame)
         }

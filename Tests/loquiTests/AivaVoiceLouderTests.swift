@@ -136,6 +136,8 @@ final class FakeVoiceOutput: AivaVoiceOutput {
     var heard: TimeInterval?
     var refuses = false
     var closes = 0
+    /// Her speaker and volume, as last handed over.
+    var setting: AivaVoiceSetting?
 
     func play(_ sound: AivaVoiceSound, after hold: TimeInterval,
               ended: @escaping @MainActor (Bool) -> Void) -> Bool {
@@ -148,6 +150,7 @@ final class FakeVoiceOutput: AivaVoiceOutput {
 
     func stop() { ended = nil; heard = nil }
     func close() { stop(); closes += 1 }
+    func use(_ setting: AivaVoiceSetting) { self.setting = setting }
 
     /// The sentence has been heard to the end.
     func finish() {
@@ -157,15 +160,16 @@ final class FakeVoiceOutput: AivaVoiceOutput {
     }
 }
 
-/// Renders a sentence through her engine graph offline, as the speakers get it.
+/// Renders a sentence through her engine graph offline, as the speakers get
+/// it, at her volume `gain`.
 @MainActor
-private func renderThroughEngine(_ sound: AivaVoiceSound, rate: Double) throws -> [[Float]] {
+func renderThroughEngine(_ sound: AivaVoiceSound, rate: Double, gain: Float = 1) throws -> [[Float]] {
     let engine = AVAudioEngine(), player = AVAudioPlayerNode()
     let out = try #require(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2))
     try engine.enableManualRenderingMode(.offline, format: out, maximumFrameCount: 4096)
     let format = try #require(AVAudioFormat(standardFormatWithSampleRate: sound.rate,
                                             channels: AVAudioChannelCount(sound.channels.count)))
-    AivaVoiceEngine.connect(player, in: engine, format: format)
+    AivaVoiceEngine.connect(player, in: engine, format: format, gain: gain)
     try engine.start()
     defer { engine.stop() }
     player.scheduleBuffer(try #require(AivaVoiceEngine.buffer(sound)))

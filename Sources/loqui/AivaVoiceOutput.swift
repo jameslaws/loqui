@@ -1,7 +1,7 @@
 import AVFoundation
 import Foundation
 
-/// Where her sentences sound: the Mac's speakers, or a stand-in in tests.
+/// Where her sentences sound: her chosen speaker, or a stand-in in tests.
 @MainActor
 protocol AivaVoiceOutput: AnyObject {
     /// Plays the sound after `hold` seconds; false when it can't start.
@@ -16,19 +16,34 @@ protocol AivaVoiceOutput: AnyObject {
     func stop()
     /// She has stopped talking: lets go of the audio hardware.
     func close()
+    /// Her speaker and volume from Settings. The volume applies at once; a
+    /// new speaker from what you hear next.
+    func use(_ setting: AivaVoiceSetting)
 }
 
-/// Her voice through AVAudioEngine. The engine runs only while she speaks:
-/// it starts with her first sentence and `close()` shuts it down. When the
-/// output changes mid-sentence (headphones in, AirPods on), it starts again
-/// on the new output and carries on from what you last heard.
+/// Her voice through AVAudioEngine, on her chosen speaker at her own volume.
+/// The engine's own output is pointed at that speaker, so the Mac's sound
+/// output, its volume and whatever else is playing are left alone. When the
+/// speaker isn't there she plays wherever the Mac's sound goes, and says so
+/// in the log.
+///
+/// The engine runs only while she speaks: it starts with her first sentence
+/// and `close()` shuts it down. When the output changes mid-sentence
+/// (headphones in, her speaker unplugged), it starts again on the right
+/// output and carries on from what you last heard.
 @MainActor
 final class AivaVoiceEngine: AivaVoiceOutput {
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
     private var format: AVAudioFormat?
     private var changes: NSObjectProtocol?
-    /// How long sound takes from the player to the speakers in use.
+    private var setting = AivaVoiceSetting()
+    /// The outputs there are now; Core Audio's, or a list in tests.
+    var outputs: () -> [AivaOutputDevice] = AivaSystem.outputDevices
+    /// Where she plays while the engine runs.
+    private(set) var route: AivaVoiceRoute?
+    private var stopWatchingDevice: (() -> Void)?
+    /// How long sound takes from the player to the speaker in use.
     private var delay: TimeInterval = 0
 
     private struct Playing {
@@ -70,6 +85,13 @@ final class AivaVoiceEngine: AivaVoiceOutput {
         tearDown()
     }
 
+    func use(_ new: AivaVoiceSetting) {
+        let moved = new.place != setting.place
+        setting = new
+        engine?.mainMixerNode.outputVolume = new.gain
+        if moved, engine != nil { restart("her speaker changed") }
+    }
+
     /// Plays the current sound from `from` seconds in, starting the engine if
     /// it isn't running for this sound's format.
     private func schedule(from: TimeInterval, after hold: TimeInterval) -> Bool {
@@ -100,37 +122,70 @@ final class AivaVoiceEngine: AivaVoiceOutput {
         else { return nil }
         if let engine, let player, format == wanted, engine.isRunning { return player }
         tearDown()
-        let engine = AVAudioEngine(), player = AVAudioPlayerNode()
-        Self.connect(player, in: engine, format: wanted)
-        do { try engine.start() } catch {
-            voiceKeyLog("Aiva: couldn't start her voice: \(error.localizedDescription)")
-            return nil
-        }
+        let picked = AivaVoiceRoute.pick(setting.place, from: outputs())
+        if let why = picked.fellBack { voiceKeyLog("Aiva: \(why); speaking where the Mac's sound goes") }
+        // On her speaker; if it won't start there, where the Mac's sound goes.
+        guard let (route, engine, player) = start(picked, format: wanted)
+                ?? (picked.device == nil ? nil : start(AivaVoiceRoute(device: nil, fellBack: "it wouldn't start"), format: wanted))
+        else { return nil }
         self.engine = engine
         self.player = player
+        self.route = route
         format = wanted
-        delay = AivaSystem.outputLatency()
+        delay = AivaSystem.outputLatency(of: route.device?.id)
         changes = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.outputChanged() }
+            MainActor.assumeIsolated { self?.restart("output changed while she spoke") }
+        }
+        if let device = route.device {
+            stopWatchingDevice = AivaSystem.watchGone(device.id) { [weak self] in
+                self?.restart("\(device.name) went away while she spoke")
+            }
         }
         return player
     }
 
-    /// Her chain after the louder stage: the player into the engine's mixer,
-    /// which converts to whatever the speakers take. The same graph plays live
-    /// and renders offline.
-    static func connect(_ player: AVAudioPlayerNode, in engine: AVAudioEngine, format: AVAudioFormat) {
-        engine.attach(player)
-        engine.connect(player, to: engine.mainMixerNode, format: format)
+    /// An engine on this route, running, or nil if it wouldn't start.
+    private func start(_ route: AivaVoiceRoute, format: AVAudioFormat)
+        -> (AivaVoiceRoute, AVAudioEngine, AVAudioPlayerNode)? {
+        let engine = AVAudioEngine(), player = AVAudioPlayerNode()
+        if let device = route.device, !Self.send(engine, to: device.id) {
+            voiceKeyLog("Aiva: couldn't use \(device.name)")
+            return nil
+        }
+        Self.connect(player, in: engine, format: format, gain: setting.gain)
+        do { try engine.start() } catch {
+            voiceKeyLog("Aiva: couldn't start her voice on \(route.device?.name ?? "the Mac's output"): \(error.localizedDescription)")
+            return nil
+        }
+        return (route, engine, player)
     }
 
-    /// The output device changed and the engine stopped. Start again on the
-    /// new one, from what you last heard; drop the sentence if that fails.
-    private func outputChanged() {
+    /// Points the engine's output at one device, before anything is connected
+    /// to it. The Mac's own output setting doesn't change.
+    private static func send(_ engine: AVAudioEngine, to device: AudioObjectID) -> Bool {
+        guard let unit = engine.outputNode.audioUnit else { return false }
+        var id = device
+        return AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                    &id, UInt32(MemoryLayout<AudioObjectID>.size)) == noErr
+    }
+
+    /// Her chain after the louder stage: the player into the engine's mixer,
+    /// which sets her own volume and converts to whatever the speaker takes.
+    /// The same graph plays live and renders offline.
+    static func connect(_ player: AVAudioPlayerNode, in engine: AVAudioEngine, format: AVAudioFormat, gain: Float) {
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: format)
+        engine.mainMixerNode.outputVolume = gain
+    }
+
+    /// The output changed (or her speaker did) and the engine stopped. Start
+    /// again on the right output, from what you last heard; drop the sentence
+    /// if that fails.
+    private func restart(_ why: String) {
         guard let current = playing else { tearDown(); return }
-        voiceKeyLog("Aiva: output changed while she spoke; carrying on")
+        voiceKeyLog("Aiva: \(why); carrying on")
         let rendered = AVAudioTime.seconds(forHostTime: mach_absolute_time() &- min(current.startsAt, mach_absolute_time()))
         let resume = max(0, current.from + rendered - delay)
         run += 1
@@ -145,6 +200,9 @@ final class AivaVoiceEngine: AivaVoiceOutput {
     private func tearDown() {
         if let changes { NotificationCenter.default.removeObserver(changes) }
         changes = nil
+        stopWatchingDevice?()
+        stopWatchingDevice = nil
+        route = nil
         engine?.stop()
         engine = nil
         player = nil

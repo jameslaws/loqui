@@ -96,8 +96,8 @@ struct AivaSpeechQueue {
     }
 }
 
-/// Plays her sentences through the Mac's speakers, louder than the server
-/// sends them (`AivaVoiceChain`). Each sentence is decoded and made louder
+/// Plays her sentences on her chosen speaker, louder than the server sends
+/// them (`AivaVoiceChain`), at her own volume. Each sentence is decoded and made louder
 /// off the main thread as it arrives, so the next is ready when one ends.
 @MainActor
 final class AivaSpeaker {
@@ -147,6 +147,9 @@ final class AivaSpeaker {
 
     func stop(id: String) { apply(queue.stop(id: id)) }
     func interrupt() { apply(queue.interrupt()) }
+
+    /// Her speaker and volume from Settings.
+    func use(_ setting: AivaVoiceSetting) { output.use(setting) }
 
     /// How loud she is at the moment you hear, 0…1, for her light. Read
     /// from the louder sound itself at the point the speakers are playing.

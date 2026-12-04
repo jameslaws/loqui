@@ -121,10 +121,7 @@ final class AivaDucker: AivaDucking {
     private func start() {
         guard let output = AivaSystem.defaultOutputDevice(), let outputUID = AivaSystem.uid(of: output),
               let me = AivaSystem.processObject(pid: getpid()) else { return }
-        let description = CATapDescription(__excludingProcesses: [NSNumber(value: me)], andDeviceUID: outputUID, withStream: 0)
-        description.muteBehavior = .mutedWhenTapped
-        description.isPrivate = true
-        description.name = "Loqui: others under Aiva"
+        let description = Self.othersTap(on: outputUID, sparing: me)
         var tapID: AudioObjectID = 0
         guard AudioHardwareCreateProcessTap(description, &tapID) == noErr else {
             voiceKeyLog("Aiva duck: couldn't tap the other apps")
@@ -171,6 +168,18 @@ final class AivaDucker: AivaDucking {
         }
         watchOutputDevice()
         voiceKeyLog("Aiva duck: others down while she speaks")
+    }
+
+    /// What's tapped: every app's sound on the Mac's own output, where the
+    /// music is (the HomePod, say), muted there and played back turned down.
+    /// Loqui's own sound is never in it, so her voice is never muted, on
+    /// whichever speaker she uses.
+    static func othersTap(on outputUID: String, sparing me: AudioObjectID) -> CATapDescription {
+        let description = CATapDescription(__excludingProcesses: [NSNumber(value: me)], andDeviceUID: outputUID, withStream: 0)
+        description.muteBehavior = .mutedWhenTapped
+        description.isPrivate = true
+        description.name = "Loqui: others under Aiva"
+        return description
     }
 
     private func stop() {
