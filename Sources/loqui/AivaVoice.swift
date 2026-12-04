@@ -133,6 +133,9 @@ final class AivaSpeaker {
     private var levels: AivaVoiceLevels?
     /// Her level is being read for the sentence playing now.
     var measuringSentence: Bool { levels != nil }
+    /// The last sentence she started saying, as heard (in memory only), for
+    /// Test voice when her server can't be reached.
+    private(set) var lastSound: AivaVoiceSound?
 
     func enqueue(_ speech: AivaSpeech) {
         if !speech.audio.isEmpty, queue.accepts(speech.id) {
@@ -216,6 +219,7 @@ final class AivaSpeaker {
             apply(queue.finished(ok: false, error: "couldn't read the audio"))
             return
         }
+        lastSound = sound
         if wantsLevel() { levels = AivaVoiceLevels(sound) }
         let hold = onSentence(speech)
         let mine = turn
