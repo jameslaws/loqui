@@ -1,3 +1,4 @@
+import AppKit
 import CoreAudio
 import Foundation
 import Testing
@@ -116,6 +117,74 @@ struct AivaVoiceSpeakerTests {
         await test.starting?.value
         #expect(output.setting == AivaVoiceSetting())
         #expect(!test.playing && test.problem == "Couldn't play on that speaker.")
+    }
+
+    @Test("SPEAKER-06: A speaker that isn't the Mac's output is unmuted and set for her, then put back; the Mac's output is never touched")
+    func speakerLevelHeldAndRestored() {
+        let level = AivaSpeakerLevel()
+        var writes: [(AudioObjectID, AivaSpeakerLevel.Hardware)] = []
+        let was = AivaSpeakerLevel.Hardware(muted: 1, volumes: [0: 0.12])
+        level.defaultOutput = { homePod.id }                    // the Mac plays on the HomePod
+        level.read = { _ in was }
+        level.write = { writes.append(($0, $1)) }
+
+        // The MacBook speakers, left muted and low: unmuted at the fixed level while she speaks.
+        level.hold(speakers.id)
+        #expect(writes.count == 1 && writes[0].0 == speakers.id)
+        #expect(writes[0].1 == AivaSpeakerLevel.Hardware(muted: 0, volumes: [0: AivaSpeakerLevel.level]))
+        // She lets go: exactly as they were, once.
+        level.release()
+        level.release()
+        #expect(writes.count == 2 && writes[1].0 == speakers.id && writes[1].1 == was)
+
+        // Loqui quits while she speaks: put back too.
+        level.hold(speakers.id)
+        NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil)
+        #expect(writes.count == 4 && writes[3].1 == was)
+
+        // Moving to another speaker puts the first back before setting the next.
+        level.hold(speakers.id)
+        level.hold(headphones.id)
+        #expect(writes.suffix(3).map(\.0) == [speakers.id, speakers.id, headphones.id])
+        #expect(writes[writes.count - 2].1 == was)
+        level.release()
+
+        // The Mac's own output, or no chosen speaker: never touched.
+        let before = writes.count
+        level.hold(homePod.id)
+        level.hold(nil)
+        level.release()
+        #expect(writes.count == before)
+    }
+
+    @Test("SPEAKER-07: Turning Talk to Aiva off silences Test voice, playing or about to")
+    func testVoiceStops() async {
+        let output = FakeVoiceOutput()
+        let test = AivaVoiceTest()
+        test.output = output
+        test.sample = { AivaVoiceSound(rate: 24_000, channels: [[Float](repeating: 0.1, count: 2_400)]) }
+
+        // Still making the sample: it never plays.
+        test.play(AivaVoiceSetting())
+        test.stop()
+        await test.starting?.value
+        #expect(output.played.isEmpty && !test.playing)
+
+        // Playing: silenced and let go at once.
+        test.play(AivaVoiceSetting())
+        await test.starting?.value
+        #expect(output.played.count == 1 && test.playing)
+        let closes = output.closes
+        test.stop()
+        #expect(!test.playing && output.closes == closes + 1 && output.ended == nil)
+    }
+
+    @Test("SPEAKER-08: Her light allows for a slow speaker's whole delay, AirPlay's two seconds too")
+    func slowSpeakerLatencyKept() {
+        #expect(AivaSystem.latency(frames: 96_000, rate: 48_000) == 2)
+        #expect(AivaSystem.latency(frames: 480, rate: 48_000) == 0.01)
+        #expect(AivaSystem.latency(frames: 48_000 * 60, rate: 48_000) == 5)
+        #expect(AivaSystem.latency(frames: 480, rate: 0) == 0)
     }
 
     @Test("SPEAKER-05: Her speaker and volume reach her voice")

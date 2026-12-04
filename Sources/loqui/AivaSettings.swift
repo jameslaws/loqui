@@ -20,6 +20,7 @@ final class AivaSettings: ObservableObject {
     @Published var enabled: Bool {
         didSet {
             UserDefaults.standard.set(enabled, forKey: Self.enabledKey)
+            if !enabled { AivaVoiceTest.shared.stop() }
             AivaLink.shared.refresh()
             AivaLight.shared.settingsChanged()
         }

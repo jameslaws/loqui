@@ -202,7 +202,14 @@ enum AivaSystem {
                 frames += Double(read(ids[0], address(kAudioStreamPropertyLatency), UInt32(0)) ?? 0)
             }
         }
-        return min(0.5, frames / rate)
+        return latency(frames: frames, rate: rate)
+    }
+
+    /// Frames of delay as seconds. AirPlay speakers report about two seconds,
+    /// and that's kept; only a nonsense reading is cut to 5 seconds.
+    static func latency(frames: Double, rate: Double) -> TimeInterval {
+        guard rate > 0, frames > 0 else { return 0 }
+        return min(5, frames / rate)
     }
 
     /// Whether any app other than Loqui has a microphone open. Core Audio

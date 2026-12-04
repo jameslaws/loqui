@@ -18,20 +18,36 @@ final class AivaVoiceTest: ObservableObject {
     var sample: () async -> AivaVoiceSound? = { await AivaVoiceTest.spoken() }
     /// The sample being made and started, for tests to wait on.
     private(set) var starting: Task<Void, Never>?
+    /// Bumps on every play and stop, so a sample made for a stopped test stands down.
+    private var turn = 0
 
     func play(_ setting: AivaVoiceSetting) {
         guard !playing else { return }
         playing = true
         problem = nil
+        turn += 1
+        let mine = turn
         starting = Task { [weak self] in
             guard let self else { return }
-            guard let sound = await self.sample() else { return self.finish("Couldn't make a sample to play.") }
+            let sound = await self.sample()
+            guard self.turn == mine, !Task.isCancelled else { return }
+            guard let sound else { return self.finish("Couldn't make a sample to play.") }
             self.output.use(setting)
             let started = self.output.play(sound, after: 0) { [weak self] ok in
-                self?.finish(ok ? nil : "The sample stopped part way.")
+                guard let self, self.turn == mine else { return }
+                self.finish(ok ? nil : "The sample stopped part way.")
             }
             if !started { self.finish("Couldn't play on that speaker.") }
         }
+    }
+
+    /// Talk to Aiva was turned off: silence the test now, or before it starts.
+    func stop() {
+        turn += 1
+        starting?.cancel()
+        guard playing else { return }
+        output.close()
+        playing = false
     }
 
     private func finish(_ problem: String?) {

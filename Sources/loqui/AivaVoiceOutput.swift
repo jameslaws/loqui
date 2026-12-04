@@ -43,6 +43,8 @@ final class AivaVoiceEngine: AivaVoiceOutput {
     /// Where she plays while the engine runs.
     private(set) var route: AivaVoiceRoute?
     private var stopWatchingDevice: (() -> Void)?
+    /// Her speaker's own mute and volume, while it isn't the Mac's output.
+    let level = AivaSpeakerLevel()
     /// How long sound takes from the player to the speaker in use.
     private var delay: TimeInterval = 0
 
@@ -132,6 +134,7 @@ final class AivaVoiceEngine: AivaVoiceOutput {
         self.player = player
         self.route = route
         format = wanted
+        level.hold(route.device?.id)
         delay = AivaSystem.outputLatency(of: route.device?.id)
         changes = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
@@ -203,6 +206,7 @@ final class AivaVoiceEngine: AivaVoiceOutput {
         stopWatchingDevice?()
         stopWatchingDevice = nil
         route = nil
+        level.release()
         engine?.stop()
         engine = nil
         player = nil

@@ -1,3 +1,4 @@
+import AppKit
 import CoreAudio
 import Foundation
 
@@ -162,5 +163,92 @@ extension AivaSystem {
             var addr = address(kAudioDevicePropertyDeviceIsAlive)
             AudioObjectRemovePropertyListenerBlock(device, &addr, .main, block)
         }
+    }
+}
+
+// MARK: - Her speaker's own mute and volume
+
+/// A speaker that isn't the Mac's current output keeps whatever mute and
+/// volume it last had, which could leave her silent. While she speaks on one,
+/// it's unmuted and set to a fixed level (her own volume applies on top), and
+/// put back exactly as it was when she lets go of it, or when Loqui quits. The
+/// Mac's current output is never touched: its volume is yours.
+@MainActor
+final class AivaSpeakerLevel {
+    /// The speaker's own volume while she uses it.
+    static let level: Float32 = 0.75
+
+    /// A speaker's mute switch and volume, per channel element (0 is the main one).
+    struct Hardware: Equatable {
+        var muted: UInt32?
+        var volumes: [UInt32: Float32] = [:]
+    }
+
+    var defaultOutput: () -> AudioObjectID? = AivaSystem.defaultOutputDevice
+    var read: (AudioObjectID) -> Hardware = { AivaSystem.hardware(of: $0) }
+    var write: (AudioObjectID, Hardware) -> Void = { AivaSystem.setHardware($0, $1) }
+    private var held: (device: AudioObjectID, was: Hardware)?
+    private var quitting: NSObjectProtocol?
+
+    /// She's about to speak on `device` (nil: the Mac's own output).
+    func hold(_ device: AudioObjectID?) {
+        release()
+        guard let device, device != defaultOutput() else { return }
+        let was = read(device)
+        held = (device, was)
+        write(device, Hardware(muted: was.muted.map { _ in 0 }, volumes: was.volumes.mapValues { _ in Self.level }))
+        quitting = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.release() }
+        }
+    }
+
+    /// She has let go of it: put it back as it was.
+    func release() {
+        if let quitting { NotificationCenter.default.removeObserver(quitting) }
+        quitting = nil
+        guard let held else { return }
+        self.held = nil
+        write(held.device, held.was)
+    }
+}
+
+extension AivaSystem {
+    /// A device's output mute and volume, only the ones that can be set.
+    static func hardware(of device: AudioObjectID) -> AivaSpeakerLevel.Hardware {
+        var result = AivaSpeakerLevel.Hardware()
+        if settable(device, kAudioDevicePropertyMute, 0) {
+            result.muted = read(device, element(kAudioDevicePropertyMute, 0), UInt32(0))
+        }
+        // The main volume, or else each of the first two channels.
+        for e: UInt32 in [0, 1, 2] where settable(device, kAudioDevicePropertyVolumeScalar, e) {
+            if e > 0, result.volumes[0] != nil { break }
+            if let v = read(device, element(kAudioDevicePropertyVolumeScalar, e), Float32(0)) { result.volumes[e] = v }
+        }
+        return result
+    }
+
+    static func setHardware(_ device: AudioObjectID, _ hardware: AivaSpeakerLevel.Hardware) {
+        if var muted = hardware.muted {
+            var addr = element(kAudioDevicePropertyMute, 0)
+            AudioObjectSetPropertyData(device, &addr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &muted)
+        }
+        for (e, volume) in hardware.volumes {
+            var volume = volume
+            var addr = element(kAudioDevicePropertyVolumeScalar, e)
+            AudioObjectSetPropertyData(device, &addr, 0, nil, UInt32(MemoryLayout<Float32>.size), &volume)
+        }
+    }
+
+    private static func element(_ selector: AudioObjectPropertySelector, _ e: UInt32) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioDevicePropertyScopeOutput, mElement: e)
+    }
+
+    private static func settable(_ device: AudioObjectID, _ selector: AudioObjectPropertySelector, _ e: UInt32) -> Bool {
+        var addr = element(selector, e)
+        var can: DarwinBoolean = false
+        return AudioObjectHasProperty(device, &addr)
+            && AudioObjectIsPropertySettable(device, &addr, &can) == noErr && can.boolValue
     }
 }
