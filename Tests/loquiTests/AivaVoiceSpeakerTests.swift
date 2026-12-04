@@ -99,7 +99,8 @@ struct AivaVoiceSpeakerTests {
         let test = AivaVoiceTest()
         test.output = output
         let line = AivaVoiceSound(rate: 24_000, channels: [[Float](repeating: 0.1, count: 2_400)])
-        test.sample = { line }
+        test.request = { nil }
+        test.lastSentence = { line }
 
         let chosen = AivaVoiceSetting(place: .device(uid: homePod.uid, name: homePod.name), volume: 0.5)
         test.play(chosen)
@@ -162,7 +163,8 @@ struct AivaVoiceSpeakerTests {
         let output = FakeVoiceOutput()
         let test = AivaVoiceTest()
         test.output = output
-        test.sample = { AivaVoiceSound(rate: 24_000, channels: [[Float](repeating: 0.1, count: 2_400)]) }
+        test.request = { nil }
+        test.lastSentence = { AivaVoiceSound(rate: 24_000, channels: [[Float](repeating: 0.1, count: 2_400)]) }
 
         // Still making the sample: it never plays.
         test.play(AivaVoiceSetting())
@@ -234,5 +236,73 @@ extension AivaVoiceSpeakerTests {
         // like the speaker waking from cold) may start over once.
         #expect(engine.restarts <= 1, "started over \(engine.restarts) times on \(other.name)")
         engine.close()
+    }
+}
+
+extension AivaVoiceSpeakerTests {
+    @Test("SPEAKER-10: Test voice is her own voice from Aiva, else her last sentence, never a Mac voice")
+    func testVoiceIsHers() async throws {
+        let rate = 24_000
+        let hers = wav((0..<rate / 2).map { pcm16(Float(0.2 * sin(Double($0) * 2 * .pi * 210 / Double(rate)))) }, rate: rate)
+        let server = try #require(URL(string: "http://aiva.test:5060"))
+        let key = AivaDeviceKey(software: .init())
+        var asked: [URLRequest] = []
+        var answer: Result<(Data, Int), Error> = .success((hers, 200))
+
+        let output = FakeVoiceOutput()
+        let test = AivaVoiceTest()
+        test.output = output
+        test.request = { AivaVoiceTest.sampleRequest(server: server, key: key) }
+        test.fetch = { request in
+            asked.append(request)
+            let (data, status) = try answer.get()
+            return (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
+                                          headerFields: ["Content-Type": "audio/wav"])!)
+        }
+        let last = AivaVoiceSound(rate: 24_000, channels: [[Float](repeating: 0.05, count: 1_200)])
+        test.lastSentence = { last }
+
+        // Her sample from the server, asked for with this Mac's signature, through her chain.
+        test.play(AivaVoiceSetting())
+        await test.starting?.value
+        #expect(asked.count == 1)
+        #expect(asked[0].httpMethod == "GET" && asked[0].url?.path == "/api/assistant/voice-sample")
+        #expect(asked[0].value(forHTTPHeaderField: "Authorization")?.hasPrefix("AivaSig ") == true)
+        let made = try #require(AivaVoiceSound(audio: hers, format: "wav"))
+        #expect(output.played.last?.channels == made.channels)
+        output.finish()
+
+        // The server refuses, or can't be reached: her last sentence instead.
+        answer = .success((Data(), 503))
+        test.play(AivaVoiceSetting())
+        await test.starting?.value
+        #expect(output.played.last?.channels == last.channels)
+        output.finish()
+        answer = .failure(URLError(.cannotConnectToHost))
+        test.play(AivaVoiceSetting())
+        await test.starting?.value
+        #expect(output.played.last?.channels == last.channels)
+        output.finish()
+
+        // Neither: nothing plays, and it says why.
+        test.lastSentence = { nil }
+        let before = output.played.count
+        test.play(AivaVoiceSetting())
+        await test.starting?.value
+        #expect(output.played.count == before && !test.playing)
+        #expect(test.problem?.hasPrefix("Couldn’t get her voice from Aiva") == true)
+    }
+
+    @Test("SPEAKER-11: Her last sentence is kept, as heard, for Test voice")
+    func lastSentenceKept() async throws {
+        let output = FakeVoiceOutput()
+        let speaker = AivaSpeaker()
+        speaker.output = output
+        #expect(speaker.lastSound == nil)
+        let audio = wav((0..<4_800).map { pcm16(Float(0.3 * sin(Double($0) * 0.1))) }, rate: 24_000)
+        speaker.enqueue(AivaSpeech(id: "a", index: 0, last: true, text: "Hi.", format: "wav", audio: audio))
+        await speaker.starting?.value
+        #expect(speaker.lastSound?.channels == output.played.first?.channels)
+        speaker.interrupt()
     }
 }

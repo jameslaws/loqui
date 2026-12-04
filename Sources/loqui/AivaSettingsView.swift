@@ -102,7 +102,7 @@ struct AivaSettingsView: View {
                     if let problem = voiceTest.problem {
                         Text(problem).font(.caption).foregroundStyle(.orange)
                     }
-                    Text("She speaks on this speaker at her own volume. The Mac’s sound output, its volume and whatever is playing stay as they are; other sound still goes quieter while she speaks. If this speaker isn’t the one the Mac is playing through, it’s unmuted and set to a steady level while she speaks, then put back. If this speaker isn’t there (the lid closed, unplugged), she speaks wherever the Mac’s sound goes. Test voice plays a short line in a Mac voice at this volume on this speaker.")
+                    Text("She speaks on this speaker at her own volume. The Mac’s sound output, its volume and whatever is playing stay as they are; other sound still goes quieter while she speaks. If this speaker isn’t the one the Mac is playing through, it’s unmuted and set to a steady level while she speaks, then put back. If this speaker isn’t there (the lid closed, unplugged), she speaks wherever the Mac’s sound goes. Test voice plays a short line in her voice at this volume on this speaker.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 .onAppear { outputs.start() }
