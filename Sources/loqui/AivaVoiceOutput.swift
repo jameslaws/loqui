@@ -136,10 +136,8 @@ final class AivaVoiceEngine: AivaVoiceOutput {
         format = wanted
         level.hold(route.device?.id)
         delay = AivaSystem.outputLatency(of: route.device?.id)
-        changes = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
-        ) { [weak self, weak engine] _ in
-            MainActor.assumeIsolated { self?.configurationChanged(engine) }
+        changes = AudioEngines.onChange(of: engine) { [weak self, weak engine] in
+            self?.configurationChanged(engine)
         }
         if let device = route.device {
             stopWatchingDevice = AivaSystem.watchGone(device.id) { [weak self] in
@@ -221,9 +219,9 @@ final class AivaVoiceEngine: AivaVoiceOutput {
         stopWatchingDevice = nil
         route = nil
         level.release()
-        engine?.stop()
-        engine = nil
         player = nil
+        // Off the main thread: see `AudioEngines`.
+        AudioEngines.retire(&engine) { $0.stop() }
         format = nil
     }
 

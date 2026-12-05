@@ -26,7 +26,8 @@ final class VoiceTranscriber: ObservableObject {
 
     private var smoothedLevel: Double = 0
     private var peak: Double = 0.02
-    private var engine: AVAudioEngine?
+    /// The mic engine; stopped and let go off the main thread (`MicGraph`).
+    private var mic: MicGraph<AVAudioEngine>?
     private var finalized = ""
     private var partial = ""
     private var running = false
@@ -39,7 +40,6 @@ final class VoiceTranscriber: ObservableObject {
     private(set) var lastBufferAt = Date.distantPast
     private(set) var lastSpeechAt = Date.distantPast
 
-    private var configObserver: NSObjectProtocol?
     /// End of the last finalized segment, so the next one can measure the gap.
     private var lastSegmentEnd: CMTime?
 
@@ -51,7 +51,6 @@ final class VoiceTranscriber: ObservableObject {
     private var analyzer: Any?               // SpeechAnalyzer (macOS 26+)
     private var analyzerTranscriber: Any?    // SpeechTranscriber (macOS 26+)
     private var inputBuilder: Any?           // AsyncStream<AnalyzerInput>.Continuation (26+)
-    private var analyzerFormat: AVAudioFormat?
     private var resultsTask: Task<Void, Never>?
 
     // MARK: Legacy path
@@ -83,9 +82,11 @@ final class VoiceTranscriber: ObservableObject {
     /// a wedged analyzer can't hold the send hostage).
     func end() async -> String {
         running = false
-        engine?.stop()
-        engine?.inputNode.removeTap(onBus: 0)
-        engine = nil
+        // The tap's last buffer has to reach the analyzer before its input
+        // is closed below, or the last words are lost.
+        let mic = self.mic
+        self.mic = nil
+        await mic?.finish()
         if !usingLegacy, #available(macOS 26, *), let analyzer = analyzer as? SpeechAnalyzer {
             (inputBuilder as? AsyncStream<AnalyzerInput>.Continuation)?.finish()
             inputBuilder = nil
@@ -131,14 +132,8 @@ final class VoiceTranscriber: ObservableObject {
 
     private func tearDown() {
         running = false
-        if let configObserver {
-            NotificationCenter.default.removeObserver(configObserver)
-            self.configObserver = nil
-        }
-        analyzerFormat = nil
-        engine?.stop()
-        engine?.inputNode.removeTap(onBus: 0)
-        engine = nil
+        mic?.end()
+        mic = nil
         level = 0
         smoothedLevel = 0
         peak = 0.02   // reset auto-gain so the next session meters fresh
@@ -274,9 +269,11 @@ final class VoiceTranscriber: ObservableObject {
             try await analyzer.start(inputSequence: sequence)
             await applyContextualStrings(to: analyzer)
 
-            self.analyzerFormat = format
-            try startAnalyzerEngine(format: format, builder: builder)
-            observeConfigChange()
+            let mic = MicGraph<AVAudioEngine>(
+                build: { [unowned self] in try self.analyzerEngine(format: format, builder: builder) },
+                stop: { Self.stopMic($0) })
+            try mic.start(rebuilding: true)
+            self.mic = mic
 
             self.analyzer = analyzer
             self.analyzerTranscriber = transcriber
@@ -350,13 +347,13 @@ final class VoiceTranscriber: ObservableObject {
     /// handed to the recognizer is a latency risk on the start path.
     private static let contextualStringLimit = 200
 
-    /// Build the mic graph and pump converted buffers into the analyzer. Split
-    /// out of `beginAnalyzer` so it can be re-run mid-dictation when the audio
+    /// A running mic engine whose tap pumps converted buffers into the
+    /// analyzer. `MicGraph` builds it again mid-dictation when the audio
     /// device changes underneath us.
     @available(macOS 26, *)
-    private func startAnalyzerEngine(
+    private func analyzerEngine(
         format: AVAudioFormat, builder: AsyncStream<AnalyzerInput>.Continuation
-    ) throws {
+    ) throws -> AVAudioEngine {
         let engine = AVAudioEngine()
         let input = engine.inputNode
         let tapFormat = input.outputFormat(forBus: 0)
@@ -371,38 +368,13 @@ final class VoiceTranscriber: ObservableObject {
         }
         engine.prepare()
         try engine.start()
-        self.engine = engine
+        return engine
     }
 
-    /// AVAudioEngine STOPS itself whenever the audio hardware is reconfigured —
-    /// AirPods connecting, a dock or monitor mic appearing, another app seizing
-    /// the input, a sample-rate change. Nothing throws and nothing logs: the tap
-    /// simply stops delivering, so the session looks live while capturing
-    /// silence, and you paste only what was said before the change. Rebuilding
-    /// the graph on the same analyzer keeps the dictation going.
-    private func observeConfigChange() {
-        configObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.rebuildInputGraph() }
-        }
-    }
-
-    private func rebuildInputGraph() {
-        guard running, !usingLegacy, #available(macOS 26, *),
-              let format = analyzerFormat,
-              let builder = inputBuilder as? AsyncStream<AnalyzerInput>.Continuation
-        else { return }
-        voiceKeyLog("audio configuration changed mid-dictation — rebuilding the input tap")
-        engine?.stop()
-        engine?.inputNode.removeTap(onBus: 0)
-        engine = nil
-        do {
-            try startAnalyzerEngine(format: format, builder: builder)
-            voiceKeyLog("input tap rebuilt — dictation continues")
-        } catch {
-            voiceKeyLog("input tap rebuild FAILED: \(error.localizedDescription) — audio is dead for the rest of this dictation")
-        }
+    /// Runs on `AudioEngines`' retiring queue, never the main thread.
+    nonisolated private static func stopMic(_ engine: AVAudioEngine) {
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
     }
 
     @available(macOS 26, *)
@@ -443,16 +415,20 @@ final class VoiceTranscriber: ObservableObject {
             SFSpeechRecognizer.requestAuthorization { cont.resume(returning: $0) }
         }
         guard status == .authorized, let recognizer, recognizer.isAvailable else { return false }
-        let engine = AVAudioEngine()
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self, requestBox] buffer, _ in
-            requestBox.append(buffer)
-            self?.meter(buffer)
-        }
-        engine.prepare()
-        do { try engine.start() } catch { return false }
-        self.engine = engine
+        let mic = MicGraph<AVAudioEngine>(build: { [unowned self] in
+            let engine = AVAudioEngine()
+            let input = engine.inputNode
+            let format = input.outputFormat(forBus: 0)
+            input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self, requestBox] buffer, _ in
+                requestBox.append(buffer)
+                self?.meter(buffer)
+            }
+            engine.prepare()
+            try engine.start()
+            return engine
+        }, stop: { Self.stopMic($0) })
+        do { try mic.start(rebuilding: false) } catch { return false }
+        self.mic = mic
         usingLegacy = true
         running = true
         startLegacySegment()
