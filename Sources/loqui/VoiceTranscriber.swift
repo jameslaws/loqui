@@ -82,8 +82,11 @@ final class VoiceTranscriber: ObservableObject {
     /// a wedged analyzer can't hold the send hostage).
     func end() async -> String {
         running = false
-        mic?.end()
-        mic = nil
+        // The tap's last buffer has to reach the analyzer before its input
+        // is closed below, or the last words are lost.
+        let mic = self.mic
+        self.mic = nil
+        await mic?.finish()
         if !usingLegacy, #available(macOS 26, *), let analyzer = analyzer as? SpeechAnalyzer {
             (inputBuilder as? AsyncStream<AnalyzerInput>.Continuation)?.finish()
             inputBuilder = nil

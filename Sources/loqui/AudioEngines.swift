@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Synchronization
 
 /// Stopping, letting go of and listening to audio engines without the main
 /// thread ever waiting on one.
@@ -17,15 +18,17 @@ enum AudioEngines {
     private static let retiring = DispatchQueue(label: "loqui.audio-engine-retire")
 
     /// Stops `engine` and lets it go on the retiring queue, leaving `engine`
-    /// nil. The caller's reference moves into the hand-off, so the last one
-    /// is always released there, never on the caller's thread.
-    static func retire<Engine: AnyObject>(_ engine: inout Engine?, _ stop: @escaping @Sendable (Engine) -> Void) {
-        guard engine != nil else { return }
+    /// nil, then calls `stopped` there. The caller's reference moves into the
+    /// hand-off, so the last one is always released there, never on the
+    /// caller's thread.
+    static func retire<Engine: AnyObject>(_ engine: inout Engine?, _ stop: @escaping @Sendable (Engine) -> Void,
+                                          stopped: (@Sendable () -> Void)? = nil) {
         let handOff = HandOff<Engine>()
         swap(&handOff.engine, &engine)
         retiring.async {
             if let engine = handOff.engine { stop(engine) }
             handOff.engine = nil
+            stopped?()
         }
     }
 
@@ -87,6 +90,19 @@ final class MicGraph<Engine: AnyObject> {
         AudioEngines.retire(&engine, stop)
     }
 
+    /// Lets go of the engine like `end()`, then waits, without holding up
+    /// the main thread, until it has stopped and its tap has handed over its
+    /// last buffer, so the end of what was said isn't lost. Gives up waiting
+    /// after `limit`: a stop that never finishes must not hold up the
+    /// dictation's ending either.
+    func finish(within limit: Duration = .seconds(1)) async {
+        generation += 1
+        unwatch()
+        let stopped = Signal()
+        AudioEngines.retire(&engine, stop, stopped: { stopped.fire() })
+        await stopped.wait(upTo: limit)
+    }
+
     private func use(_ new: Engine, watch: Bool) {
         generation += 1
         engine = new
@@ -114,5 +130,33 @@ final class MicGraph<Engine: AnyObject> {
     private func unwatch() {
         if let watching { center.removeObserver(watching) }
         watching = nil
+    }
+}
+
+/// Fires once; waiting for it ends when it fires or the time runs out.
+private final class Signal: Sendable {
+    private let state = Mutex<(fired: Bool, waiter: CheckedContinuation<Void, Never>?)>((false, nil))
+
+    func fire() {
+        let waiter = state.withLock { state in
+            defer { state = (true, nil) }
+            return state.waiter
+        }
+        waiter?.resume()
+    }
+
+    func wait(upTo limit: Duration) async {
+        let timer = Task { [self] in
+            try? await Task.sleep(for: limit)
+            fire()
+        }
+        await withCheckedContinuation { waiter in
+            let fired = state.withLock { state in
+                if !state.fired { state.waiter = waiter }
+                return state.fired
+            }
+            if fired { waiter.resume() }
+        }
+        timer.cancel()
     }
 }

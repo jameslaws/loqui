@@ -10,6 +10,7 @@ import Testing
 /// it matters: stopping one waits for its own queue, and its configuration
 /// changes are posted from that queue.
 @MainActor
+@Suite(.serialized)
 struct MicGraphTests {
     @Test("FREEZE-01: Change, rebuild, rebuild, end: ending a dictation never makes the main thread wait")
     func endNeverWaitsOnTheEngine() async throws {
@@ -45,6 +46,39 @@ struct MicGraphTests {
         #expect(seen.stopped.withLock { $0 } == [false, false, false], "an engine was stopped on the main thread")
         #expect(!seen.releasedOnMain.withLock { $0 }, "an engine was let go on the main thread")
         #expect(made.count == 3, "the other engine's change, or the one after the end, rebuilt the mic")
+    }
+
+    @Test("FREEZE-02: Ending waits for the mic's last buffer before the words are finished, but never for ever")
+    func finishWaitsForTheLastBuffer() async throws {
+        let seen = Seen()
+        let center = NotificationCenter()
+        let lastBuffer = Mutex(false)
+        // The tap is still handing over its last buffer as the dictation ends:
+        // the engine's stop returns only once it has.
+        let graph = MicGraph<FakeEngine>(
+            center: center,
+            build: { FakeEngine(seen: seen, center: center) },
+            stop: { engine in
+                engine.stop()
+                Thread.sleep(forTimeInterval: 0.05)
+                lastBuffer.withLock { $0 = true }
+            })
+        try graph.start(rebuilding: true)
+        await graph.finish()
+        #expect(lastBuffer.withLock { $0 }, "the words were finished before the last buffer arrived")
+        #expect(seen.stopped.withLock { $0 } == [false])
+
+        // A stop that never comes back holds up the ending only briefly.
+        let letGo = DispatchSemaphore(value: 0)
+        let stuck = MicGraph<FakeEngine>(
+            center: center,
+            build: { FakeEngine(seen: Seen(), center: center) },
+            stop: { _ in letGo.wait() })
+        try stuck.start(rebuilding: false)
+        let began = ContinuousClock.now
+        await stuck.finish(within: .milliseconds(100))
+        #expect(ContinuousClock.now - began < .seconds(2))
+        letGo.signal()
     }
 }
 
