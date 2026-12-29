@@ -14,6 +14,7 @@ enum LoquiMain {
         // `loqui --link-aiva <address> <code>`: link this Mac to an Aiva server
         // from a terminal (an install script, say), turn the link on, and exit.
         let args = CommandLine.arguments
+        if args.contains(CallMuteGuard.argument) { CallMuteGuard.main() }
         if let i = args.firstIndex(of: "--link-aiva") {
             guard args.count > i + 2 else {
                 print("usage: loqui --link-aiva <server address> <code>")
@@ -59,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         observeRecording()
         TranscriptionHistory.shared.prune()   // apply retention on launch
         AivaLink.shared.refresh()             // connects only if the Aiva link is on
+        warmUpCallMute()
 
         if UserDefaults.standard.bool(forKey: Self.onboardedKey) {
             // Returning user: start the global voice key (it prompts + polls for
@@ -67,6 +69,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         } else {
             // First run: let onboarding guide the permissions, then start the key.
             showOnboarding()
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        CallMute.shared.releaseNow()   // never leave a call muted behind
+    }
+
+    /// Finds Claude Duet's mute command now and each time that app opens.
+    private func warmUpCallMute() {
+        if CallMute.isOn() { CallMute.shared.warmUp() }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            guard app?.bundleIdentifier == DuetCall.bundleID, CallMute.isOn() else { return }
+            // Its menus aren't there the moment it opens.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { CallMute.shared.warmUp() }
         }
     }
 

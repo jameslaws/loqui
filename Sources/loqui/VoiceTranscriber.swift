@@ -80,13 +80,15 @@ final class VoiceTranscriber: ObservableObject {
     /// stop the mic, ask the analyzer to finalize THROUGH the end of input,
     /// drain the results stream, then hand back the complete text (bounded so
     /// a wedged analyzer can't hold the send hostage).
-    func end() async -> String {
+    /// `micOff` is called once the microphone has stopped, before that wait.
+    func end(micOff: () -> Void = {}) async -> String {
         running = false
         // The tap's last buffer has to reach the analyzer before its input
         // is closed below, or the last words are lost.
         let mic = self.mic
         self.mic = nil
         await mic?.finish()
+        micOff()
         if !usingLegacy, #available(macOS 26, *), let analyzer = analyzer as? SpeechAnalyzer {
             (inputBuilder as? AsyncStream<AnalyzerInput>.Continuation)?.finish()
             inputBuilder = nil
