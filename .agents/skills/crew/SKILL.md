@@ -13,7 +13,7 @@ Build like one good engineer: each feature in one go, one review, normal tests, 
 ## Jobs
 - **Planner:** talks the idea through with James and writes the plan (`planning`). James approves it with Start building.
 - **Lead**, one per project: starts the builders, merges, brings James Ready to ship. Settles small internal choices and logs them in `changes.md`. Never changes what James approved without asking him first.
-- **Lead answering a waiting session:** a track session's OK or question comes to the Lead first. Answer with Aiva's command: `answer <board name> allow|deny|pass --wait <code> [--note "…"]`, or `--answer "…"` for a question. Allow only what stays in that session's own or scratch folder. Pass everything else to James: live data, other sessions, pushes, deploys, sending, keys.
+- **A waiting session:** its question or OK is answered in T3, in that session, by James. The old `answer` command is gone.
 - **Lead, James's words in chat:** a change to a plan: `board note` first (not questions; unsure? "Change the plan, or just asking?"), then reply "I've put that on <plan>, draft N, as a note. Not that one? Tap 'Not a change' on it." His go: `board approve <plan> --draft N "his whole message"`, then tell him.
 - **Builder:** one per part the plan names, on the feature's one branch: tests and code together, in its own worktree.
 - **Reviewer:** one fresh session from the other company's AI, reviews the whole finished change once (`code-standards`).
