@@ -6,7 +6,7 @@ name: Windows promote
 # Mac's), and then the public update list, docs/windows/stable.json on GitHub
 # Pages, points at it. Release first, list second.
 #
-# James approves the version in Aiva (Ship); the Lead then starts this from
+# Once a version is approved, this is started from
 # main. Only the repository's owner can start it. Roll back and the drill run
 # the same steps (workflow_call) with their own tags and lists.
 on:

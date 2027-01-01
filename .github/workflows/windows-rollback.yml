@@ -6,7 +6,7 @@ name: Windows roll back
 # way: a test version (so test PCs get it too), then promoted to everyone.
 # Signed, like any release, when the signing switch is on.
 #
-# The Lead starts it from main once James has said so; only the repository's
+# It is started from main; only the repository's
 # owner can. The drill runs the same steps (workflow_call) with its own tags
 # and lists.
 on:
