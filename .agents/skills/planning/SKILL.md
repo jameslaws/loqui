@@ -19,7 +19,7 @@ The plan is for James to approve; its handoff section is for agents to build fro
 ## The files
 
 4. Start from `templates/plan/`. The feature lives in `plans/<feature>/`: `plan.html`, `checks.md`, `changes.md` and `shots/`. Keep every draft.
-5. Aiva draws every plan in one look: a plan is words, James's quotes and pictures in the template's sections and order, which `scripts/plan-check.mjs` checks before you push. A section only this plan needs goes between What changes and Screens; an empty one says "None".
+5. Every plan has one look: a plan is words, James's quotes and pictures in the template's sections and order, which `scripts/plan-check.mjs` checks before you push. A section only this plan needs goes between What changes and Screens; an empty one says "None".
 
 ## What the plan holds
 

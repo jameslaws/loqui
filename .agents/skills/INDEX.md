@@ -3,7 +3,7 @@
 Read this and the project's `PROJECT.md` at the start of every session, then the `core` skill. Load any other skill only when its work starts, and only if `PROJECT.md` lists it.
 
 - **core** (all): rules for every session, backed by command and secret guards. Load at start, always.
-- **crew** (all): jobs and the skills each loads, fresh sessions per feature, board, handoffs, night shift. Load when starting, splitting, handing off or escalating work.
+- **crew** (all): jobs and the skills each loads, fresh sessions per feature, handoffs, night shift. Load when starting, splitting, handing off or escalating work.
 - **planning** (all): the plan page in the one plan look, screens as pictures, and `checks.md`. Load when an idea becomes a plan.
 - **testing** (all): what to test, honest and reliable tests, running them. Load before writing, reviewing or fixing any test.
 - **code-standards** (all): shaping code and reviewing it. Load before writing or reviewing code.

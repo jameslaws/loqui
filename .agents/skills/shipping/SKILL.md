@@ -30,7 +30,7 @@ Short feature branches merge to staging; James's approval of one exact staging v
 
 11. Only the Shipper promotes, through `ship-guard`: exact approval, commit, build, lockfile, plan and checklist revisions; one use.
     Its fixed deployment policy owns receipt storage and the build-id promotion adapter. Production waits for authenticated approval capture (`checkpoint`).
-12. Before every production ship, run `safety ship <project> --commit <sha>` (agent-pipeline): it stops a risky plan without a finished Codex review, then takes a snapshot or records the restore point, and Aiva shows which on the Shipped row.
+12. Before every production ship, run `safety ship <project> --commit <sha>` (Traffic Control's ship check): it stops a risky plan without a finished Codex review, then takes a snapshot or records the restore point.
 13. Before promoting: know the last working release and how to return to it, and confirm the data changes are compatible with it.
 14. Don't deploy during a long run or an email send.
 15. Feature switches let James try finished work. They never hide half-built work.
