@@ -384,6 +384,7 @@ final class VoiceKeyCenter: VoiceRecorder {
     private var levelSink: AnyCancellable?
     private var recordingStartedAt: Date?         // for the logged dictation duration
     private var warnedAboutAudio = false
+    private var delivery: Task<Void, Never>?      // the last recording's paste
 
     /// The old watchdog capped a *session* at 5 minutes, which cut real
     /// dictations off mid-sentence. What it was actually guarding against is a
@@ -439,6 +440,16 @@ final class VoiceKeyCenter: VoiceRecorder {
             return
         }
         guard state.start(route) else { return }
+        // A Claude Duet call stops hearing the microphone until it's off again.
+        if route == .paste, CallMute.isOn() {
+            CallMute.shared.hold { [weak self] heard in
+                guard heard else { return }
+                Task { @MainActor in
+                    guard let self, self.recordingActive else { return }
+                    self.hud.warn("The call can hear you")
+                }
+            }
+        }
         // She stops talking when you start: the mic would hear her otherwise.
         AivaLink.shared.speaker.interrupt()
         recordingStartedAt = Date()
@@ -470,6 +481,7 @@ final class VoiceKeyCenter: VoiceRecorder {
             let began = await transcriber.begin()
             let pending = state.began(began)
             if !began {
+                CallMute.shared.release()
                 TranscriberState.shared.recording = false
                 TranscriberState.shared.route = nil
                 levelSink = nil
@@ -508,11 +520,11 @@ final class VoiceKeyCenter: VoiceRecorder {
         } else {
             hud.finishing()
         }
-        Task { @MainActor in
+        let delivery = Task { @MainActor in
             defer { finishing = false }   // clears on every exit, freeing the next start
             // end() finalizes the analyzer so the tail of the dictation lands
             // in the paste — usually well under a second.
-            let raw = await transcriber.end().trimmingCharacters(in: .whitespacesAndNewlines)
+            let raw = await transcriber.end(micOff: { self.unmuteCall() }).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !raw.isEmpty else {
                 voiceKeyLog("dictation ended (\(reason)) after \(Int(spoken ?? 0))s with no text")
                 if lightOn { AivaLight.shared.handle(.notSent) }
@@ -558,6 +570,21 @@ final class VoiceKeyCenter: VoiceRecorder {
             // Give the pasteboard a beat to settle before the ⌘V lands.
             try? await Task.sleep(for: .milliseconds(80))
             Self.synthesizePaste()
+        }
+        self.delivery = delivery
+    }
+
+    /// The microphone is off, so the call may hear again.
+    private func unmuteCall() {
+        CallMute.shared.release { [weak self] restored in
+            guard !restored else { return }
+            Task { @MainActor in
+                guard let self else { return }
+                await self.delivery?.value   // said last, so "Pasted" can't cover it
+                if self.recordingActive { self.hud.warn("The call is still muted") } else {
+                    self.hud.notice("Your call is still muted. Unmute it in Claude Duet.", seconds: 4)
+                }
+            }
         }
     }
 

@@ -64,6 +64,7 @@ final class SettingsModel: ObservableObject {
 struct GeneralSettings: View {
     @ObservedObject var model: SettingsModel
     @AppStorage(TranscriptionHistory.retentionKey) private var historyRetentionDays = 0
+    @AppStorage(CallMute.enabledKey) private var mutesCall = true
     @State private var newFiller = ""
     @State private var confirmClear = false
 
@@ -71,6 +72,12 @@ struct GeneralSettings: View {
         Form {
             Section("Shortcut") {
                 ShortcutRecorderView()
+            }
+
+            Section("Calls") {
+                Toggle("Mute a Claude Duet call while you dictate", isOn: $mutesCall)
+                Text("The call stops hearing you while loqui records, then hears you again. A call you muted yourself stays muted.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
 
             Section("Cleanup") {

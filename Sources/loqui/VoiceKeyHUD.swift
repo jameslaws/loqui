@@ -32,6 +32,9 @@ final class VoiceKeyHUD {
 
     func push(level: Double) { model.push(level) }
 
+    /// A small warning beside the waveform while you speak. The dictation goes on.
+    func warn(_ message: String) { model.warning = message }
+
     func finishing() {
         hideWork?.cancel()
         model.phase = .finishing
@@ -107,10 +110,12 @@ private final class VoiceKeyHUDModel: ObservableObject {
     @Published var doneLabel = ""       // "Pasted" / "On clipboard"
     @Published var doneIsError = false
     @Published var destination = ""     // where the words in progress will go
+    @Published var warning = ""         // a problem that doesn't stop the dictation
 
     func reset() {
         level = 0
         resultText = ""
+        warning = ""
     }
 
     /// Latest mic amplitude (0…1), lightly smoothed so the waveform swells and
@@ -163,6 +168,11 @@ private struct VoiceKeyHUDView: View {
                     Text(model.destination.uppercased())
                         .font(.system(size: 11, weight: .bold))
                         .tracking(2)
+                        .foregroundStyle(.white.opacity(0.92))
+                }
+                if !model.warning.isEmpty {
+                    Label(model.warning, systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.white.opacity(0.92))
                 }
             case .done:

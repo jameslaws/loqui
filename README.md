@@ -74,7 +74,7 @@ neither sends anything anywhere:
 
 | Permission | Why Loqui needs it |
 |---|---|
-| **Accessibility** | To notice your shortcut key anywhere in the system, and to paste the finished text at your cursor |
+| **Accessibility** | To notice your shortcut key anywhere in the system, to paste the finished text at your cursor, and to mute a Claude Duet call while you dictate |
 | **Microphone** | To hear you. Transcription runs entirely on-device |
 
 If the shortcut doesn't respond, grant Accessibility manually at **System
@@ -110,6 +110,9 @@ there the text stays on the clipboard and the bubble says to press Ctrl+V.
   like the dictation key: tap to start and tap again to send, or hold and let go. While you speak, the
   on-screen bar says where the words will go ("To Aiva" or "Typing"), and pressing the other key mid-way
   stops without sending or typing anything: the words go on the clipboard
+
+- On a Mac, a voice call in the Claude Duet app is muted while you dictate and unmuted when you finish, so it
+  doesn't take your dictation as meant for it. A call you muted yourself stays muted. Settings → General turns it off
 
 ## Privacy
 
