@@ -2,7 +2,7 @@ name: Windows
 
 # Builds and checks Loqui for Windows on GitHub's own Windows computers, both
 # the usual Intel/AMD kind and Arm. The repo is public, so these are free; full
-# Windows runs never happen on the Mini.
+# Windows runs happen nowhere else.
 on:
   push:
     branches: [main, staging]

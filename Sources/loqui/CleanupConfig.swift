@@ -28,8 +28,7 @@ struct CleanupConfig: Codable, Equatable {
 
     // Shipped defaults are generic — the spelling dictionary starts empty so a
     // fresh install carries no personal data. The user builds their own via the
-    // Settings window. (James's existing dictionary rides along in his migrated
-    // cleanup.json, so his running copy keeps his terms.)
+    // Settings window, and an existing cleanup.json keeps its own terms.
     static let defaults = CleanupConfig(
         dictionary: [:],
         removeFillers: true,
